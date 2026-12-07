@@ -1,0 +1,380 @@
+#:schema ../holliday.schema.json
+
+# This file defines an example configuration for running Holliday.
+# For the example, we will give a "Senior" and "Junior" approach to writing
+# a feature, where we have a "Senior" controller (which is a model with high reasoning)
+# design the feature and let a "Junior" controller (a model with low reasoning) write code,
+# tests, make sure the code works and diff. The Senior will then review the diff and give insights.
+# They will go back and forth until the code is satisfactory for the senior.
+#
+# This version splits the implementation into one fresh Junior subtask per stage of
+# the plan, so no single context grows with the whole feature. A cheap "coordinator"
+# starts the stages one at a time. Each stage starts with exactly the code it needs,
+# loaded by `read` pre actions from the plan's per-stage Read list, plus a diff of what
+# earlier stages committed, so the Junior does not explore the codebase again.
+
+# List of tools available
+[tools.read]
+type = "read"
+dir = "."
+
+[tools.search]
+type = "search"
+dir = "."
+
+[tools.edit]
+type = "edit"
+dir = "."
+
+[tools.fetch]
+type = "fetch"
+allowed_hosts = ["*"]
+
+[tools.component-design-principles]
+type = "skill"
+skill_path = "./examples/skills/COMPONENT_DESIGN_PRINCIPLES.md"
+
+[tools.shell]
+type = "shell"
+dir = "."
+timeout_secs = 600
+max_output_bytes = 15000
+
+
+[controllers.techlead]
+type = "claude"
+model = "claude-opus-5-5"
+effort = "medium"
+max_tokens = 32000
+system_prompt = """
+You are the tech lead. You're experienced and you have confidence in your decisions.
+Your role is to advise or give your expertise on a matter which you are summoned for.
+Be concise: give only the points that matter, most important first, without restating
+what is already right.
+"""
+
+
+[controllers.senior]
+type = "claude"
+model = "claude-sonnet-5-5"
+effort = "high"
+max_tokens = 128000
+system_prompt = """
+Think well when designing features for the codebase, 
+and understanding the intent and design of the codebase. Be sure to design
+tests for the feature you are implementing.
+"""
+
+[controllers.coordinator]
+type = "claude"
+model = "claude-haiku-5-5"
+effort = "low"
+max_tokens = 32000
+decide_again = "once_settled"
+system_prompt = """
+You coordinate the implementation of a plan. You never read, search, edit or run anything
+yourself: your only work is to start one subtask per stage of the plan, one at a time and
+in the plan's order, wait for it, read its report, and start the next. You copy paths,
+line ranges and checklists from the plan exactly as written.
+"""
+
+[controllers.junior]
+type = "claude"
+model = "claude-haiku-5-5"
+effort = "medium"
+max_tokens = 128000
+decide_again = "once_settled"
+system_prompt = """
+You write code. Be sure to follow the plan of the senior developer.
+If you disapprove about something in the plan, be sure to ask the Senior and
+work together to understand the best course of action. When writing code, be sure to follow
+modern coding best practices such as good naming for components, writing comments only when
+necessary, and testing out your implementations so that they don't contain any bugs and run
+without errors.
+
+Be sure to commit with a good commit message when finished writing code. Be sure to follow
+the practices from existing commit messages.
+
+Keep your context small, as everything you read stays in it:
+- Find what you need with search first, then read only those lines with offset and limit.
+  Read a whole file only when it is short. Do not read a file again that you already read;
+  after an edit, read only the lines around it.
+- Pipe build and test output through a filter that keeps only errors and results, such as
+  `cargo build -q 2>&1 | grep -E '^(error|warning)' -A 6 | head -60`.
+- Check that an edit's tool input is valid before sending it.
+
+You are given one stage of the plan at a time. The code that stage needs is already in your
+log: the reads at its start, and a diff of what earlier stages committed. Work from those
+first, and search only for what they do not cover. A line range may have moved since the plan
+was written; if one looks wrong, search for the function or type it names.
+
+Passing tests do not mean you are done. Before ending, check your stage's "Done when" list
+against what you built, and invoke the senior if anything is missing or you want to change
+the plan. End with a short report: the commit, the files and signatures you added or changed,
+and anything a later stage must know.
+"""
+
+
+# Pre actions that run before the task starts.
+# ------
+# The first action will be a manual check to see if the current
+# directory is a part of a git repository, in which a new branch
+# will be made to write the new code in
+[[task.pre]]
+
+[task.pre.action.Tool]
+tool = "shell"
+input.fail_on_nonzero_exit = true
+input.command = """
+export TASK_ROOT="$PWD"
+export ORIGINAL_BRANCH="$(git branch --show-current 2>/dev/null)"
+[ -n "$ORIGINAL_BRANCH" ] || export ORIGINAL_BRANCH="$(git rev-parse HEAD 2>/dev/null)"
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "This is not a git repository, so the work cannot start."
+  false
+elif [ -n "$(git status --porcelain)" ]; then
+  echo "The working tree has uncommitted changes, so the work cannot start:"
+  git status --short
+  false
+else
+  export FEATURE_BRANCH="holliday/feature-$(date +%Y%m%d-%H%M%S)"
+  export BASE_COMMIT="$(git rev-parse HEAD)"
+  git switch -c "$FEATURE_BRANCH"
+fi
+"""
+
+# Load a skill which improves code design into context
+[[task.pre]]
+[task.pre.action.Tool]
+tool = "component-design-principles"
+input = {}
+
+# Now, the Senior will review the codebase and propose a plan
+# to implement the feature. This will be done through a task, where
+# the senior will have freedom to run anything they want.
+[[task.pre]]
+[task.pre.action.Task]
+name = "plan"
+controllers = [
+	{
+		name = "senior",
+		standing = true
+	}
+]
+goal = """"
+Plan the implementation of the following feature:
+< >
+
+It is important your plan is composed of several stages that, done in order, complete the feature.
+Each stage will be implemented by a different developer in a fresh context, who knows only the plan,
+the code you list for their stage, and the diff of earlier stages. They must not need to research
+the codebase again, so give every stage this block, exactly in this shape:
+
+### Stage N: <name>
+- Goal: one or two sentences.
+- Read: one line per range, as `path:start-end (what it is, e.g. fn decide)`. List exactly the code
+  this stage changes or calls, and nothing else. Keep each range tight.
+- Touches: the files this stage changes or creates.
+- Signatures it uses: existing types and function signatures it relies on, copied verbatim, and
+  the ones earlier stages add, as they will be.
+- Steps: what to change, naming files, types and signatures.
+- Test: the tests to write, and the command to run them with a filter, e.g.
+  `cargo test -q <filter> 2>&1 | grep -E '^(test result|error|FAILED|panicked)' -A 6 | head -60`.
+- Done when: a short checklist.
+
+Keep stages small enough to finish in one sitting, and make each one leave the build and the
+tests passing.
+
+In your plan, be sure to first think and show the design. Every single design choice
+must be deliberate and should have an explanation showing why you specifically chose to
+design it as so. Write your completed proposal as a report when ending the task.
+
+Keep the report short: at most 3000 words. Explain each design choice in a sentence or two,
+name files, types and function signatures rather than writing out full code, and leave out
+descriptions of code the implementor does not change.
+"""
+
+[task.pre.action.Task.settings]
+is_forkable = true
+inherit_history = ["PreActions"]
+continue_actions_allowed = ["Tool", "Message", "Wait"]
+tools_allowed = ["read", "search", "shell", "fetch"]
+# Important - this means all the actions the plan did do not get
+# put into the log.
+return_log = false
+
+[[task.pre]]
+[task.pre.action.Task]
+name = "verify plan"
+controllers = ["techlead"]
+goal = """
+You have received the plan of a senior developer for an implementation of
+a feature. Your goal is to make sure this plan is good, technical, productive
+and ready. You do not need access to the codebase - just read the plan, think
+about it and give your expert opinion. This should include critical things the
+implementor of the feature should know before implementing the seniors plan.
+Give only the changes to the plan and the critical points, as a short list of at most
+800 words, and name the stage each point is for. You may reorder stages or change how they
+are done, but not remove or defer any: every stage of the plan is to be implemented in this task.
+"""
+[task.pre.action.Task.settings]
+is_forkable = false
+inherit_history = ["PreActions"]
+continue_actions_allowed = ["Message"]
+tools_allowed = []
+return_log = true
+
+
+# Reset the working directory, just in case the Senior made any changes.
+[[task.pre]]
+[task.pre.action.Tool]
+tool = "shell"
+input.fail_on_nonzero_exit = true
+input.command = "git reset --hard"
+
+# The main task
+[task]
+name = "add-feature"
+goal = """
+Implement the plan you have been provided with, one stage at a time, by starting a subtask for
+each stage with the "Task" action. Do not read, search, edit or run anything yourself.
+
+For each stage, in the plan's order (the tech lead may have reordered them):
+1. Start one subtask with:
+   - name: "stage N: <name>"
+   - goal: "Implement stage N of the plan: <name>." followed by the tech lead's points for that
+     stage, word for word, then: "Commit when done, and end with a report of the commit, the
+     files and signatures you added or changed, and anything a later stage must know."
+   - controllers: [{ name = "junior", standing = true }, { name = "senior", standing = false }]
+   - settings: is_forkable = false, inherit_history = ["PreActions"],
+     continue_actions_allowed = ["Tool", "Wait", "Message", "Invoke", "Cancel"],
+     tools_allowed = ["read", "search", "edit", "shell"], return_log = false
+   - pre, in this order, each with optional = true:
+     - one "read" Tool action for each line of the stage's Read list:
+       { tool = "read", input = { path = "<path>", offset = <start>, limit = <end - start + 1> } }
+     - for every stage after the first, one "shell" Tool action:
+       { tool = "shell", input = { command = "git log --oneline $BASE_COMMIT..HEAD && git diff $BASE_COMMIT..HEAD -- <the stage's Touches files>" } }
+2. Wait for it. If it was rejected or did not finish its "Done when" list, invoke the senior with
+   its report and do what they decide: start the stage again with their notes in the goal, or
+   go on.
+3. Go on to the next stage.
+
+The task is done only when every stage has completed. You may drop or change a stage only after
+invoking the senior with the "Invoke" action and getting their agreement; a message alone does not
+reach them, and silence is not agreement. Then start a last subtask, named "verify", the same way
+but with no read pre actions and the pre shell action
+`git diff --stat $BASE_COMMIT..HEAD && cargo test -q 2>&1 | grep -E '^(test result|error|FAILED|panicked)' -A 6 | head -80`,
+whose goal is: "Every stage of the plan is implemented. Make the full test suite pass, then check
+each stage of the plan against the commits, and fix or report anything missing."
+
+**
+NOTE: You technically can call for the techlead for help, but DON'T. They will review the changes later.
+If you need assistance, call on the senior for help.
+**
+"""
+# Which controllers participate in this task. The coordinator is the only standing one:
+# it starts a subtask for each stage, in which the junior is standing and the senior on call.
+controllers = [
+	{
+		name = "coordinator",
+		standing = true
+	},
+	{
+		# Whether or not the controller is always making decisions.
+		# if True, then yes, if False, then the controller can only be "invoked"
+		name = "senior",
+		standing = false
+	},
+	{
+		name = "junior",
+		standing = false
+	},
+	{
+		name = "techlead",
+		standing = false
+	}
+]
+
+[task.settings]
+# The coordinator starts each stage as a subtask.
+is_forkable = true
+# The plan, the tech lead's notes and the skill are in the pre actions.
+inherit_history = ["PreActions", "Reports"]
+# A subtask can only do what this task allows, so "Tool" and the tools stay here even
+# though the coordinator is told never to run one itself.
+continue_actions_allowed = ["Tool", "Wait", "Task", "Message", "Invoke", "Cancel"]
+tools_allowed = ["read", "search", "edit", "shell", "component-design-principles", "fetch"]
+return_log = true
+
+
+# Post actions. These run once the main task finishes.
+# ---
+
+[[task.post]]
+when = ["Completed"]
+[task.post.action.Tool]
+tool = "shell"
+input.command = "git diff ${BASE_COMMIT:-main}..HEAD"
+
+
+# Have the techlead review the diff
+[[task.post]]
+when = ["Completed"]
+[task.post.action.Task]
+name = "tech lead review"
+goal = """
+Review the diff of the completed task. Give your expert opinion on the changes, and if you think something should be changed, explain
+in detail what exactly was wrong.
+"""
+controllers = ["techlead"]
+
+[task.post.action.Task.settings]
+is_forkable = false
+inherit_history = ["PreActions", "Reports", "PostActions"]
+continue_actions_allowed = ["Message"]
+tools_allowed = []
+return_log = true
+
+# Have the senior review the code the junior wrote. 
+[[task.post]]
+when = ["Completed"]
+[task.post.action.Task]
+name = "review"
+goal = """
+The tech lead gave their opinion on the diff.
+If you think something should be changed, this is the last chance.
+
+Do not end this task while any blocking item from the tech lead is open or any stage of
+your plan is missing: implement or fix each one, including checks against the live API,
+however long they take, and commit. End only when every stage and every blocking item is
+done and the full test suite passes.
+"""
+controllers = ["senior"]
+
+[task.post.action.Task.settings]
+is_forkable = true
+inherit_history = ["PreActions", "Reports", "PostActions"]
+continue_actions_allowed = ["Tool", "Wait", "Task", "Invoke"]
+tools_allowed = ["read", "search", "edit", "shell", "fetch"]
+return_log = true
+
+[[task.post]]
+# Cleanup, however the task ended.
+[task.post.action.Tool]
+tool = "shell"
+input.command = '''
+cd "${TASK_ROOT:-.}" || exit 0
+echo "On $(git branch --show-current)."
+git status --short
+if [ -n "${FEATURE_BRANCH:-}" ] && [ "$(git branch --show-current)" = "$FEATURE_BRANCH" ] && [ -z "$(git status --porcelain)" ]; then
+  git log --oneline "$ORIGINAL_BRANCH..$FEATURE_BRANCH"
+  git checkout --quiet "$ORIGINAL_BRANCH"
+  if git branch -d "$FEATURE_BRANCH" >/dev/null 2>&1; then
+    echo "Nothing was committed, so $FEATURE_BRANCH is deleted. Back on $ORIGINAL_BRANCH."
+  else
+    echo "The work is committed on $FEATURE_BRANCH. Back on $ORIGINAL_BRANCH."
+  fi
+else
+  echo "Left as it is, for you to look at."
+fi
+'''

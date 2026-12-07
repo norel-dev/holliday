@@ -1,0 +1,837 @@
+{
+  "$defs": {
+    "ContinueActionTypeKind": {
+      "description": "A kind of action that a controller may take, or a pre or post action be.",
+      "oneOf": [
+        {
+          "const": "Tool",
+          "description": "Run a tool, by the name it is registered under",
+          "type": "string"
+        },
+        {
+          "const": "Task",
+          "description": "Run a new task",
+          "type": "string"
+        },
+        {
+          "const": "Cancel",
+          "description": "Cancel a running action: a tool or a task. The\naction must already be on the task: one of an\nearlier decision, or a pre action.",
+          "type": "string"
+        },
+        {
+          "const": "Wait",
+          "description": "Wait on actions, or on other controllers of the\ntask, before being asked to take action again. It is\nover at whichever comes first: its actions are where\n`until` says, or one of its controllers decides.",
+          "type": "string"
+        },
+        {
+          "const": "Message",
+          "description": "Leave a message for the task's other controllers,\nwhich they read in the log as part of the decision\nit is in. It finishes at once, and that outcome is\nwhat has them asked to decide again. `reference`\nnames an action the message is about, which must\nalready be on the task, as for `Cancel`: a message\nfrom another controller included, so that one can\nanswer another.",
+          "type": "string"
+        },
+        {
+          "const": "Invoke",
+          "description": "Ask a controller of the task that is not standing\nfor one decision on it, which is logged as its own,\nwith this action as its invocation. The invocation\nis over once that decision is logged: it\nfinishes with the ids of the decision and its\nactions, which run as those of any decision do. A\ndecision that ends is the controller's answer, not\nthe end of the task: a completion finishes the\ninvocation, and a rejection fails it. A controller\nanswers one invocation at a time.",
+          "type": "string"
+        }
+      ]
+    },
+    "DecideAgain": {
+      "description": "When a standing controller that did not end its part is\nasked to decide on the task again, once the waits of its\nlast decision are over. Either way it is asked at once\nif no action on the task is running, as no outcome is to\ncome, and it is shown every outcome when it is asked,\nprogress included.",
+      "oneOf": [
+        {
+          "const": "on_outcome",
+          "description": "Once there is an outcome on the task it has not\nseen: an action made progress or is done.",
+          "type": "string"
+        },
+        {
+          "const": "once_settled",
+          "description": "Once an action on the task is done that it has not\nseen done. An action that only made progress does\nnot have it asked again; a wait until progress on\nthat action does, as the wait is then done.",
+          "type": "string"
+        }
+      ]
+    },
+    "Effort": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "type": "string"
+    },
+    "Ending": {
+      "description": "How a task came to the end of its controllers' work on\nit.",
+      "oneOf": [
+        {
+          "const": "Completed",
+          "description": "Its controllers ended it, and none of them rejected\nit.",
+          "type": "string"
+        },
+        {
+          "const": "Rejected",
+          "description": "A controller ended it by rejecting it.",
+          "type": "string"
+        },
+        {
+          "const": "PreActionFailed",
+          "description": "A pre action failed, so its controllers were never\nasked.",
+          "type": "string"
+        },
+        {
+          "const": "Unavailable",
+          "description": "None of its controllers could decide.",
+          "type": "string"
+        },
+        {
+          "const": "Cancelled",
+          "description": "It was a subtask, and the task that started it\ncancelled it before its controllers were done: while\na pre action ran, or while they were deciding or\ntheir actions were running.",
+          "type": "string"
+        }
+      ]
+    },
+    "FixedAction": {
+      "description": "What it runs: a tool, a subtask, or a message. Never a cancel, a wait or an invoke.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Run a tool, by the name it is registered under",
+          "properties": {
+            "Tool": {
+              "additionalProperties": false,
+              "properties": {
+                "input": {
+                  "description": "What the tool is given. What it takes depends\non its `type`, as the description of each type\nsays."
+                },
+                "tool": {
+                  "description": "The name the tool is set up under, in\n`[tools]`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tool",
+                "input"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Tool"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Run a new task",
+          "properties": {
+            "Task": {
+              "additionalProperties": false,
+              "properties": {
+                "controllers": {
+                  "description": "The controllers that take part in the new task,\neach one of this task's. Left out, they are\nthis task's, standing and segregated as they\nare here.",
+                  "items": {
+                    "$ref": "#/$defs/Participant"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "goal": {
+                  "description": "What the new task is for, which its controllers\nare told.",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "The name of the new task.",
+                  "type": "string"
+                },
+                "post": {
+                  "default": [],
+                  "description": "The post actions of the new task.",
+                  "items": {
+                    "$ref": "#/$defs/PostAction"
+                  },
+                  "type": "array"
+                },
+                "pre": {
+                  "default": [],
+                  "description": "The pre actions of the new task.",
+                  "items": {
+                    "$ref": "#/$defs/PreAction"
+                  },
+                  "type": "array"
+                },
+                "settings": {
+                  "$ref": "#/$defs/TaskSettings",
+                  "description": "What the new task may do: at most what the task\nthat starts it may."
+                }
+              },
+              "required": [
+                "name",
+                "goal",
+                "settings"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Task"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Leave a message for the task's other controllers,\nwhich they read in the log as part of the decision\nit is in. It finishes at once, and that outcome is\nwhat has them asked to decide again. `reference`\nnames an action the message is about, which must\nalready be on the task, as for `Cancel`: a message\nfrom another controller included, so that one can\nanswer another.",
+          "properties": {
+            "Message": {
+              "additionalProperties": false,
+              "properties": {
+                "message": {
+                  "description": "What the message says.",
+                  "type": "string"
+                },
+                "reference": {
+                  "description": "The id of an action the message is about.",
+                  "format": "uuid",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "message"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Message"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HistoryPart": {
+      "description": "A part of a task's log, which a subtask can inherit.\nEach entry is in one part: an outcome is in the part of\nthe action it is an outcome of.",
+      "oneOf": [
+        {
+          "const": "PreActions",
+          "description": "The task's pre actions, with their outcomes.",
+          "type": "string"
+        },
+        {
+          "const": "Decisions",
+          "description": "What its controllers decided on before they ended\nit, with the outcomes of the actions they started:\nthe tools they ran, the subtasks they started, their\nmessages, waits, cancels and invocations, and the\nanswers of the controllers they invoked.",
+          "type": "string"
+        },
+        {
+          "const": "Reports",
+          "description": "The decisions that ended it, one from each standing\ncontroller that did, with who made it and its\nreasoning, which is what it reports.",
+          "type": "string"
+        },
+        {
+          "const": "PostActions",
+          "description": "Its post actions, with their outcomes.",
+          "type": "string"
+        }
+      ]
+    },
+    "Participant": {
+      "anyOf": [
+        {
+          "description": "The name of a standing controller, as it is set up in `[controllers]`.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A participant written out as a table.",
+          "properties": {
+            "name": {
+              "description": "The name the controller is set up under, in\n`[controllers]`.",
+              "type": "string"
+            },
+            "segregated": {
+              "default": false,
+              "description": "Whether the task's other controllers are shown only\nits messages (true), or all it does (false).\nSegregated, it keeps from them its other actions\nand their outcomes, the reasoning of its decisions,\nand the decisions that end its part or answer an\ninvocation. It is shown theirs as usual.",
+              "type": "boolean"
+            },
+            "standing": {
+              "default": true,
+              "description": "Whether it decides on the task from the start until\nit ends it (true), or only when another controller\ninvokes it (false).",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A controller that takes part in the task: its name alone, for one that is standing and not segregated, or a table that says whether it stands and whether it is segregated."
+    },
+    "PostAction": {
+      "additionalProperties": false,
+      "description": "An action a task runs once its controllers are done with\nit.\n\nA key it does not have is refused, so that a misspelt\n`when` is not left out without a word.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/FixedAction",
+          "description": "What it runs: a tool, a subtask, or a message."
+        },
+        "when": {
+          "description": "The endings of the task the action runs at. Left\nout, it runs however the task ended.",
+          "items": {
+            "$ref": "#/$defs/Ending"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "PreAction": {
+      "additionalProperties": false,
+      "description": "An action a task runs before its controllers are first\nasked to decide.\n\nA key it does not have is refused, so that a misspelt\n`optional` is not left out without a word.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/FixedAction",
+          "description": "What it runs: a tool, a subtask, or a message."
+        },
+        "optional": {
+          "default": false,
+          "description": "Whether the task goes on if the action does not\nfinish. The task stops at a pre action that fails,\nunless it is optional.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "Root": {
+      "description": "A directory that paths given to a tool are resolved in,\nand may not leave.\n\nIn a config it is written as the directory itself: `dir\n= \"/some/where\"`.",
+      "type": "string"
+    },
+    "Task": {
+      "additionalProperties": false,
+      "description": "A task: what it is for, the controllers that decide on it, what they may do, and the actions it runs before and after they do.",
+      "properties": {
+        "controllers": {
+          "description": "The controllers that take part in the task. The\nstanding ones decide on it from the start until\neach has ended it; the others decide only\nwhen invoked, once per invocation.",
+          "items": {
+            "$ref": "#/$defs/Participant"
+          },
+          "type": "array"
+        },
+        "goal": {
+          "description": "What the task is for, which its controllers are\ntold.",
+          "type": "string"
+        },
+        "log": {
+          "default": [],
+          "description": "What is already on the task's log as it starts,\nsuch as the log an earlier run printed. Left out,\nit starts with an empty log.",
+          "items": true,
+          "type": "array"
+        },
+        "name": {
+          "description": "The name of the task, which its controllers are\ntold.",
+          "type": "string"
+        },
+        "post": {
+          "default": [],
+          "description": "Actions run once the controllers are done with the\ntask, in order and one at a time. Each runs however\nthe task ended, unless it says which endings it\nruns at.",
+          "items": {
+            "$ref": "#/$defs/PostAction"
+          },
+          "type": "array"
+        },
+        "pre": {
+          "default": [],
+          "description": "Actions run before the controllers are first asked\nto decide, in order and one at a time. They are the\nsame on every run of the task.",
+          "items": {
+            "$ref": "#/$defs/PreAction"
+          },
+          "type": "array"
+        },
+        "settings": {
+          "$ref": "#/$defs/TaskSettings",
+          "description": "What the task may do."
+        }
+      },
+      "required": [
+        "name",
+        "goal",
+        "settings",
+        "controllers"
+      ],
+      "type": "object"
+    },
+    "TaskSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "continue_actions_allowed": {
+          "description": "The kinds of action its controllers may take,\nbesides ending it. Its pre and post actions are\nheld to them too.",
+          "items": {
+            "$ref": "#/$defs/ContinueActionTypeKind"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "inherit_history": {
+          "description": "The parts of the log of the task that starts it\nthat it starts out with, as a subtask. Its log\nstarts empty if there are none.",
+          "items": {
+            "$ref": "#/$defs/HistoryPart"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "is_forkable": {
+          "description": "Whether the task can start subtasks.",
+          "type": "boolean"
+        },
+        "return_log": {
+          "default": true,
+          "description": "Whether a subtask's whole log goes back to the task\nthat started it, as its result or with its failure.\nIf not, only the decisions that ended the subtask\ndo, each with its controller and its reasoning.",
+          "type": "boolean"
+        },
+        "tools_allowed": {
+          "description": "The tools the task may run, by the names they are\nregistered under.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "is_forkable",
+        "inherit_history",
+        "continue_actions_allowed",
+        "tools_allowed"
+      ],
+      "type": "object"
+    },
+    "WaitUntil": {
+      "description": "What a wait on actions is over at.",
+      "oneOf": [
+        {
+          "const": "Progress",
+          "description": "Any of the actions has recorded an outcome the\ncontroller has not seen yet, or none of them can\nrecord any more.",
+          "type": "string"
+        },
+        {
+          "const": "Done",
+          "description": "All of the actions are done.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The tools and controllers to set up, and the task to run with them.",
+  "properties": {
+    "controllers": {
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Decides by holding one conversation with Claude per\ntask: Claude is told what has happened on the task since\nit last decided, and the tools it calls in reply are the\ndecision.",
+            "properties": {
+              "api_key_env": {
+                "default": "ANTHROPIC_API_KEY",
+                "description": "The environment variable the API key is read from.",
+                "type": "string"
+              },
+              "base_url": {
+                "default": "https://api.anthropic.com",
+                "description": "Where the Claude API is reached.",
+                "type": "string"
+              },
+              "decide_again": {
+                "$ref": "#/$defs/DecideAgain",
+                "default": "on_outcome",
+                "description": "When the controller is asked to decide again on a\ntask it stands on, once the waits of its last\ndecision are over: `on_outcome` (the default), once\nan action made progress or is done, or\n`once_settled`, only once an action is done. It\nholds on every task the controller takes part in,\nsubtasks included."
+              },
+              "effort": {
+                "$ref": "#/$defs/Effort",
+                "default": "high",
+                "description": "How much effort Claude spends on each decision."
+              },
+              "fallbacks": {
+                "default": true,
+                "description": "Whether a request the model declines is handed to\nanother model. Not every model can do so; turn it\noff for one that rejects it.",
+                "type": "boolean"
+              },
+              "keep_warm": {
+                "default": true,
+                "description": "Whether an idle conversation's prompt cache is kept\nwarm. While the task waits on something else, the\nconversation's last request is resent with\n`max_tokens` of 0, so that the cache it was read\nfrom does not expire. Each such ping is billed as a\ncache read, and its cost is added to the\nusage of the next decision.",
+                "type": "boolean"
+              },
+              "keep_warm_margin_secs": {
+                "default": 60,
+                "description": "How many seconds before the prompt cache expires\neach ping is sent. The cache expires 5 minutes\nafter its last use, so this margin is measured\nbefore that expiry. Must be at least 1.",
+                "format": "uint64",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "keep_warm_max_idle_secs": {
+                "default": 1800,
+                "description": "How many seconds after a decision the conversation\nis kept warm. Past this, pings stop and the cache\nis left to expire, which is cheaper for a\nconversation that stays idle for long.",
+                "format": "uint64",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "max_tokens": {
+                "default": 16000,
+                "description": "The most tokens one reply can take, thinking\nincluded.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "model": {
+                "default": "claude-opus-5-5",
+                "description": "The Claude model that decides, by its id.",
+                "type": "string"
+              },
+              "system_prompt": {
+                "default": null,
+                "description": "Handed to the controller on every decision it\nmakes, whatever its type.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "claude"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "type": {
+            "description": "The kind of controller it is, which says what settings it takes.",
+            "enum": [
+              "claude"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "description": "The controllers to set up, each under the name that tasks name it by.",
+      "type": "object"
+    },
+    "task": {
+      "$ref": "#/$defs/Task"
+    },
+    "tools": {
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Edits text files in its directory by replacing exact\ntext, and creates new ones. A path that leads outside\nthe directory, through a symlink included, is refused.\n\nA `Tool` action that runs it gives it an `input` with:\n- `new` (required): The text to put in its place.\n- `old` (required): The exact text to replace. Empty to create the file with `new` as its content.\n- `path` (required): The file to edit, relative to the tool's directory.\n- `replace_all`: Replace every occurrence of `old`, rather than the only one. Defaults to false.",
+            "properties": {
+              "dir": {
+                "$ref": "#/$defs/Root",
+                "description": "The directory files are edited in."
+              },
+              "type": {
+                "const": "edit"
+              }
+            },
+            "required": [
+              "dir",
+              "type"
+            ],
+            "type": "object",
+            "x-input": {
+              "additionalProperties": false,
+              "properties": {
+                "new": {
+                  "description": "The text to put in its place.",
+                  "type": "string"
+                },
+                "old": {
+                  "description": "The exact text to replace. Empty to create the file with `new` as its content.",
+                  "type": "string"
+                },
+                "path": {
+                  "description": "The file to edit, relative to the tool's directory.",
+                  "type": "string"
+                },
+                "replace_all": {
+                  "description": "Replace every occurrence of `old`, rather than the only one. Defaults to false.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "old",
+                "new"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "additionalProperties": false,
+            "description": "Fetches a URL over http or https, from the hosts it\nallows only, and gives a web page as its text, without\nits markup.\n\nA `Tool` action that runs it gives it an `input` with:\n- `url` (required): The http or https URL to fetch.",
+            "properties": {
+              "allowed_hosts": {
+                "description": "The hosts that may be fetched from. A host allows\nits subdomains too, and `*` allows every host.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "max_bytes": {
+                "default": 100000,
+                "description": "The most bytes of a response body that are read.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "fetch"
+              }
+            },
+            "required": [
+              "allowed_hosts",
+              "type"
+            ],
+            "type": "object",
+            "x-input": {
+              "additionalProperties": false,
+              "properties": {
+                "url": {
+                  "description": "The http or https URL to fetch.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "additionalProperties": false,
+            "description": "Reads text files in its directory, giving their lines\nwith their line numbers. A path that leads outside the\ndirectory, through a symlink included, is refused.\n\nA `Tool` action that runs it gives it an `input` with:\n- `path` (required): The file to read, relative to the tool's directory.\n- `limit`: The most lines to read. Defaults to 2000.\n- `offset`: The line to start reading at, from 1. Defaults to the first line.",
+            "properties": {
+              "dir": {
+                "$ref": "#/$defs/Root",
+                "description": "The directory files are read from."
+              },
+              "type": {
+                "const": "read"
+              }
+            },
+            "required": [
+              "dir",
+              "type"
+            ],
+            "type": "object",
+            "x-input": {
+              "additionalProperties": false,
+              "properties": {
+                "limit": {
+                  "description": "The most lines to read. Defaults to 2000.",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "offset": {
+                  "description": "The line to start reading at, from 1. Defaults to the first line.",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "description": "The file to read, relative to the tool's directory.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "additionalProperties": false,
+            "description": "Searches the files in its directory for a regular\nexpression, or lists them. Files that git ignores are\nleft out. A path that leads outside the directory,\nthrough a symlink included, is refused.\n\nA `Tool` action that runs it gives it an `input` with:\n- `glob`: A glob that the paths of files must match, such as `*.rs` or `src/**/*.toml`.\n- `max_results`: The most results to give. Defaults to 100.\n- `pattern`: A regular expression to find in the lines of files. Left out to list files instead.",
+            "properties": {
+              "dir": {
+                "$ref": "#/$defs/Root",
+                "description": "The directory that is searched."
+              },
+              "type": {
+                "const": "search"
+              }
+            },
+            "required": [
+              "dir",
+              "type"
+            ],
+            "type": "object",
+            "x-input": {
+              "additionalProperties": false,
+              "properties": {
+                "glob": {
+                  "description": "A glob that the paths of files must match, such as `*.rs` or `src/**/*.toml`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "max_results": {
+                  "description": "The most results to give. Defaults to 100.",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "pattern": {
+                  "description": "A regular expression to find in the lines of files. Left out to list files instead.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            }
+          },
+          {
+            "additionalProperties": false,
+            "description": "One bash session that commands run in one after the\nother, so that what a command leaves behind (its\ndirectory, its variables) is there for the next.\n\nIt runs as the user who runs holliday, with everything\nthat user can reach: `dir` is only where a session\nstarts, not a limit.\n\nA `Tool` action that runs it gives it an `input` with:\n- `command` (required): The command to run in the session.\n- `fail_on_nonzero_exit`: Whether the action fails if the command does not exit with 0, rather than finishing with its exit code. A pre action that fails stops the task, unless it is optional.\n- `timeout_secs`: How many seconds the command may run for. Defaults to the tool's own limit, and cannot go above it.",
+            "properties": {
+              "dir": {
+                "description": "The directory a session starts in.",
+                "type": "string"
+              },
+              "max_output_bytes": {
+                "default": 30000,
+                "description": "The most output of one command that is given.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "timeout_secs": {
+                "default": 120,
+                "description": "The longest a command may run for. A command can\nask for less, not more.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "shell"
+              }
+            },
+            "required": [
+              "dir",
+              "type"
+            ],
+            "type": "object",
+            "x-input": {
+              "additionalProperties": false,
+              "properties": {
+                "command": {
+                  "description": "The command to run in the session.",
+                  "type": "string"
+                },
+                "fail_on_nonzero_exit": {
+                  "default": false,
+                  "description": "Whether the action fails if the command does not exit with 0, rather than finishing with its exit code. A pre action that fails stops the task, unless it is optional.",
+                  "type": "boolean"
+                },
+                "timeout_secs": {
+                  "description": "How many seconds the command may run for. Defaults to the tool's own limit, and cannot go above it.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "command"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "additionalProperties": false,
+            "description": "Gives the instructions of a skill, kept in a file, to a\ncontroller that runs it once the skill's description\nsays it applies. The file is read once, as the config\nis: a file that is missing, or that does not say\nwhat the skill is for or what to do, is refused then.\n\nA `Tool` action that runs it gives it an empty `input`: `{}`.",
+            "properties": {
+              "skill_path": {
+                "description": "The skill's file, relative to where holliday is\nrun. It starts with frontmatter: a `---` line, YAML\nwhose `description` says what the skill is for, and\nanother `---` line. The instructions come after it.\nA SKILL.md of the Agent Skills format is such a\nfile.",
+                "type": "string"
+              },
+              "type": {
+                "const": "skill"
+              }
+            },
+            "required": [
+              "skill_path",
+              "type"
+            ],
+            "type": "object",
+            "x-input": {
+              "additionalProperties": false,
+              "description": "A skill takes no input: it gives the same instructions\neach time.",
+              "type": "object"
+            }
+          }
+        ],
+        "properties": {
+          "type": {
+            "description": "The kind of tool it is, which says what settings it takes.",
+            "enum": [
+              "edit",
+              "fetch",
+              "read",
+              "search",
+              "shell",
+              "skill"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "description": "The tools to set up, each under the name that tasks allow it and actions run it by. The same type set up under two names is two tools.",
+      "type": "object"
+    }
+  },
+  "required": [
+    "task"
+  ],
+  "title": "Holliday config",
+  "type": "object"
+}
