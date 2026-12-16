@@ -8,7 +8,19 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use common::{decided, erased, shell, task, views};
+use common::{
+    decided,
+    end,
+    erased,
+    go,
+    invoke,
+    run,
+    scripted,
+    shell,
+    task,
+    views,
+    with_controllers,
+};
 use holliday::{
     controllers::claude::{ClaudeController, Conversation},
     core::{
@@ -20,7 +32,7 @@ use holliday::{
         },
         decision::DecisionType,
         log::LogEntry,
-        task::Task,
+        task::{Participant, Task},
     },
     runner::{ConfiguredController, Runner},
     tools::shell::ShellTool,
@@ -309,6 +321,88 @@ async fn claude_runs_a_task_to_its_end() {
             "The wait is over. It was action {waiting}."
         )
     );
+}
+
+#[tokio::test]
+async fn a_controller_on_call_that_ended_its_answer_is_told_so_when_invoked_again()
+ {
+    for (ending, told) in [
+        ("complete", "answer to the invocation"),
+        ("reject", "invocation was refused"),
+    ] {
+        let ends = |id: &str| {
+            ok(reply(json!([tool_use(
+                id,
+                ending,
+                json!({ "report": "looked at it" })
+            )])))
+        };
+        let (base_url, requests) =
+            serve(vec![ends("toolu_1"), ends("toolu_2")])
+                .await;
+        let (main, _) = scripted(|step, _, _| {
+            Ok(match step {
+                1 | 2 => go(vec![invoke("reviewer")]),
+                _ => end(),
+            })
+        });
+        let runner = Runner::new(
+            [
+                (
+                    String::from("main"),
+                    ConfiguredController::new(Box::new(
+                        main,
+                    )),
+                ),
+                (
+                    String::from("reviewer"),
+                    ConfiguredController::new(Box::new(
+                        controller(&base_url),
+                    )),
+                ),
+            ]
+            .into(),
+            [].into(),
+        );
+        let task = with_controllers(
+            vec![
+                Participant::standing("main"),
+                Participant::on_call("reviewer"),
+            ],
+            &[],
+        );
+
+        run(Arc::new(runner), task).await.unwrap();
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "{ending}");
+        let messages =
+            requests[1]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3, "{ending}");
+        assert_eq!(
+            messages[1]["content"][0]["id"], "toolu_1",
+            "{ending}"
+        );
+        // The call is answered before anything else is
+        // said, and once.
+        let content =
+            messages[2]["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "tool_result");
+        assert_eq!(content[0]["tool_use_id"], "toolu_1");
+        assert_ne!(content[0]["is_error"], true);
+        let answer =
+            content[0]["content"].as_str().unwrap();
+        assert!(
+            answer.contains(told),
+            "{ending}: {answer}"
+        );
+        assert!(
+            content[1..]
+                .iter()
+                .all(|block| block["type"] == "text"),
+            "{ending}: {content:?}"
+        );
+    }
 }
 
 #[tokio::test]

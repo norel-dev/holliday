@@ -614,7 +614,9 @@ fn a_call_that_ends_the_task_is_the_whole_decision() {
     };
     assert!(matches!(action.data, EndActionType::Reject));
     assert_eq!(action.reasoning, "not worth it");
-    assert!(decided.calls.is_empty());
+    // It is owed a result like any other call, for when the
+    // controller is on call and invoked again.
+    assert_eq!(decided.calls, ["a"]);
 }
 
 #[test]
