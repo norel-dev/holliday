@@ -130,7 +130,8 @@ pub trait Progress<P>: Send + Sync {
 
 /// The erased abstraction for progress. Like
 /// the ErasedTool, it is useful when needing to build
-/// an abstraction in one place while having mixed implementations.
+/// an abstraction in one place while having mixed
+/// implementations.
 pub trait ErasedProgress: Send + Sync {
     fn report(
         &self,
@@ -138,7 +139,6 @@ pub trait ErasedProgress: Send + Sync {
     );
     fn running(&self);
 }
-
 
 struct Typed<'a>(&'a dyn ErasedProgress);
 
