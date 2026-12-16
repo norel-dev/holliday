@@ -1,8 +1,9 @@
-//! Tells Claude about a task in the terms of its API, and
-//! reads what it replies as a decision.
+//! What a model is offered and told about a task, and how
+//! the calls it replies with are read as a decision.
 //!
-//! Makes no requests and keeps no state: it changes when
-//! what Claude is told, or what it may decide, does.
+//! Makes no requests, keeps no state and knows no
+//! provider's format: it changes when what the model is
+//! told, or what it may decide, does.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::api;
+use super::{Told, Tool, ToolCall};
 use crate::core::{
     action::{
         ContinueActionType,
@@ -56,10 +57,10 @@ const INVOKE: &str = "invoke";
 /// What each call says it is for: the reasoning of the
 /// action it starts.
 ///
-/// Claude is not asked for its reasoning by that name, nor
-/// why it makes a call: the API declines a request whose
-/// tools ask for either, as one that tries to draw out the
-/// model's reasoning (`reasoning_extraction`).
+/// The model is not asked for its reasoning by that name,
+/// nor why it makes a call: Claude's API declines a request
+/// whose tools ask for either, as one that tries to draw
+/// out the model's reasoning (`reasoning_extraction`).
 const PURPOSE: &str = "purpose";
 /// Whether the calls of a reply run one after another, in
 /// the order they are written, rather than side by side.
@@ -70,7 +71,7 @@ const SEQUENTIAL: &str = "sequential";
 /// it may see.
 const REPORT: &str = "report";
 
-/// What every Claude controller is told first, before when
+/// What every LLM controller is told first, before when
 /// it is asked again ([`ON_OUTCOME`] or [`ONCE_SETTLED`])
 /// and [`CLOSING`].
 const OPENING: &str = "\
@@ -137,7 +138,7 @@ wait is over at its next outcome. To hear from other controllers of the task fir
 to your message, call `wait` on those controllers: you are asked again once one of them decides. Give \
 the wait a timeout if they may never decide, as when they wait on you in turn.";
 
-/// What every Claude controller is told last.
+/// What every LLM controller is told last.
 const CLOSING: &str = "\
 End the task by calling `complete` once its goal is achieved, or `reject` if it should not be pursued \
 any further. Either must be the only call in its reply.
@@ -147,7 +148,7 @@ call, next to a tool's `input` and never inside it. `complete` and `reject` take
 report on the task. The task that started yours may see nothing else of it, so put in it everything that \
 task needs, such as what you found, what you did, or what stopped you.";
 
-/// The instructions every Claude controller set to
+/// The instructions every LLM controller set to
 /// `decide_again` is given. The same for every task, so
 /// that it is cached across them.
 pub fn instructions(decide_again: DecideAgain) -> String {
@@ -177,15 +178,15 @@ pub fn system(
     }
 }
 
-/// The tools Claude can call to decide on `task`: one for
-/// each tool the task allows, whose input schema is that of
-/// its view in `views`, and one for each other thing a
-/// decision can do.
+/// The tools the model can call to decide on `task`: one
+/// for each tool the task allows, whose input schema is
+/// that of its view in `views`, and one for each other
+/// thing a decision can do.
 pub fn tools(
     task: &Task,
     definitions: &[ToolDefinition],
     views: &JsonTools,
-) -> Result<Vec<api::Tool>, String> {
+) -> Result<Vec<Tool>, String> {
     let allows = |kind| {
         task.settings
             .continue_actions_allowed
@@ -202,14 +203,14 @@ pub fn tools(
             .contains(&definition.name.as_str())
             {
                 return Err(format!(
-                    "The tool {:?} goes by a name Claude decides by; register it under another.",
+                    "The tool {:?} goes by a name the model decides by; register it under another.",
                     definition.name
                 ));
             }
             let view =
                 views.get(&definition.name).ok_or_else(|| {
                     format!(
-                        "The tool {:?} cannot be used by Claude: it has no JSON view.",
+                        "The tool {:?} cannot be used by the model: it has no JSON view.",
                         definition.name
                     )
                 })?;
@@ -374,8 +375,8 @@ fn tool(
     name: &str,
     description: &str,
     input_schema: Value,
-) -> api::Tool {
-    api::Tool {
+) -> Tool {
+    Tool {
         name: name.to_string(),
         description: description.to_string(),
         input_schema,
@@ -571,8 +572,8 @@ fn fixed_action_schema(more: Value) -> Value {
     })
 }
 
-/// What Claude is told when it is first asked to decide on
-/// `task`, with tool data written through `log`.
+/// What the model is told when it is first asked to decide
+/// on `task`, with tool data written through `log`.
 pub fn briefing(
     task: &Task,
     log: &LogEncoder<&JsonTools>,
@@ -619,16 +620,16 @@ pub fn briefing(
     Ok(briefing)
 }
 
-/// The log entries Claude has not been told of, one to a
-/// line. Decisions in `own` are left out: Claude made them.
-/// So are the outcomes of the actions in `answered`: the
-/// results of Claude's calls told it how they ended (see
-/// [`results`]). And so is the progress of an action that
-/// is done among `entries`: how it ended supersedes it, as
-/// a command's result holds all that its progress showed.
-/// `None` if nothing is left. Each is written through
-/// `log`. An entry that cannot be told is an error, rather
-/// than left out without a word.
+/// The log entries the model has not been told of, one to a
+/// line. Decisions in `own` are left out: the model made
+/// them. So are the outcomes of the actions in `answered`:
+/// the results of the model's calls told it how they ended
+/// (see [`results`]). And so is the progress of an action
+/// that is done among `entries`: how it ended supersedes
+/// it, as a command's result holds all that its progress
+/// showed. `None` if nothing is left. Each is written
+/// through `log`. An entry that cannot be told is an error,
+/// rather than left out without a word.
 pub fn news(
     entries: &[LogEntry],
     own: &HashSet<Uuid>,
@@ -684,29 +685,29 @@ pub fn news(
     Ok((!lines.is_empty()).then(|| lines.join("\n")))
 }
 
-pub fn text(text: impl Into<String>) -> Value {
-    json!({ "type": "text", "text": text.into() })
-}
-
 fn tool_result(
-    tool_use_id: &Value,
+    call: &str,
     content: String,
     is_error: bool,
-) -> Value {
-    json!({ "type": "tool_result", "tool_use_id": tool_use_id, "content": content, "is_error": is_error })
+) -> Told {
+    Told::Result {
+        call: call.to_string(),
+        content,
+        is_error,
+    }
 }
 
-/// A reply of Claude's, read as a decision.
+/// A reply of the model's, read as a decision.
 pub struct Decided {
     pub decision: Reasoned<DecisionType>,
-    /// The ids of Claude's calls, one for each action of
-    /// the decision and in the same order. Each is owed a
-    /// result naming the action it started, which can only
-    /// be given once the runner has recorded the
+    /// The ids of the model's calls, one for each action
+    /// of the decision and in the same order. Each is owed
+    /// a result naming the action it started, which can
+    /// only be given once the runner has recorded the
     /// decision and given its actions ids (see [`owed`]
     /// and [`results`]). Empty for a decision that ends
     /// the task.
-    pub calls:    Vec<Value>,
+    pub calls:    Vec<String>,
 }
 
 /// A call that starts an action: what it asks for, and its
@@ -1005,46 +1006,34 @@ fn asked(
     })
 }
 
-/// Reads the `content` of a reply as a decision. `running`
-/// are the actions Claude started earlier that are not
-/// done, as far as it has been told, and `known` every
-/// action in the log it has been told of, which are the
-/// only ones a cancel, a wait or a message can name.
+/// Reads a reply as a decision: what the model `said` in
+/// it, and the `calls` it made. `running` are the actions
+/// the model started earlier that are not done, as far as
+/// it has been told, and `known` every action in the log it
+/// has been told of, which are the only ones a cancel, a
+/// wait or a message can name.
 ///
-/// A reply that is no decision gives the content to send
-/// back for Claude to try again. The input of each tool it
+/// A reply that is no decision gives what to tell
+/// it for it to try again. The input of each tool it
 /// calls is read through `views`.
 pub fn decision(
-    content: &[Value],
+    said: &[String],
+    calls: &[ToolCall],
     running: &HashSet<Uuid>,
     known: &HashSet<Uuid>,
     views: &JsonTools,
-) -> Result<Decided, Vec<Value>> {
-    let said: Vec<&str> = content
-        .iter()
-        .filter(|block| block["type"] == "text")
-        .filter_map(|block| block["text"].as_str())
-        .collect();
-    let calls: Vec<&Value> = content
-        .iter()
-        .filter(|block| block["type"] == "tool_use")
-        .collect();
+) -> Result<Decided, Vec<Told>> {
     if calls.is_empty() {
-        return Err(vec![text(
+        return Err(vec![Told::Text(String::from(
             "That reply made no decision, as it called no tool. Decide what happens next on the task by \
              calling tools, or end the task with `complete` or `reject`.",
-        )]);
+        ))]);
     }
 
     let asked: Vec<Result<(Asked, String), String>> = calls
         .iter()
         .map(|call| {
-            asked(
-                call["name"].as_str().unwrap_or_default(),
-                &call["input"],
-                known,
-                views,
-            )
+            asked(&call.name, &call.input, known, views)
         })
         .collect();
     let ends_among_others = calls.len() > 1
@@ -1054,14 +1043,15 @@ pub fn decision(
     if ends_among_others || asked.iter().any(Result::is_err)
     {
         // Nothing of the reply is carried out, so that
-        // Claude decides again knowing where things stand.
+        // the model decides again knowing where things
+        // stand.
         let results = calls.iter().zip(asked).map(|(call, asked)| {
             let error = match asked {
                 Err(error) => error,
                 Ok((Asked::End(_), _)) => String::from("Not carried out: a call that ends the task must be the only call in its reply."),
                 Ok(_) => String::from("Not carried out, as another call in the same reply was not valid. Decide again."),
             };
-            tool_result(&call["id"], error, true)
+            tool_result(&call.id, error, true)
         });
         return Err(results.collect());
     }
@@ -1069,7 +1059,7 @@ pub fn decision(
         asked.into_iter().flatten().collect();
     let sequential = calls
         .iter()
-        .any(|call| call["input"][SEQUENTIAL] == true);
+        .any(|call| call.input[SEQUENTIAL] == true);
 
     let reasonings: Vec<&str> = asked
         .iter()
@@ -1125,10 +1115,8 @@ pub fn decision(
             reasoning,
         });
     }
-    let calls = calls
-        .iter()
-        .map(|call| call["id"].clone())
-        .collect();
+    let calls =
+        calls.iter().map(|call| call.id.clone()).collect();
     Ok(Decided {
         decision: decided(DecisionType::Continue {
             sequential,
@@ -1138,21 +1126,21 @@ pub fn decision(
     })
 }
 
-/// A call of Claude's that is owed a result: the id of the
-/// call, and the action the runner recorded it as.
+/// A call of the model's that is owed a result: the id of
+/// the call, and the action the runner recorded it as.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Owed {
-    call:   Value,
+    call:   String,
     action: Uuid,
     kind:   ContinueActionTypeKind,
 }
 
-/// What Claude's `calls` are owed, once the runner has
+/// What the model's `calls` are owed, once the runner has
 /// recorded the decision they made as `decision`: each the
 /// action it started. Empty for a decision that ends the
 /// task.
 pub fn owed(
-    calls: &[Value],
+    calls: &[String],
     decision: &Identified<RecordedDecisionType>,
 ) -> Vec<Owed> {
     let DecisionType::Continue {
@@ -1177,11 +1165,11 @@ pub fn owed(
         .collect()
 }
 
-/// The results of the `owed` calls, as Claude is about to
-/// be told of `entries`. A call whose action is done among
-/// them is answered with how it ended; one whose action is
-/// not is answered with the id of the action,
-/// which the outcomes Claude is told of later name. Also
+/// The results of the `owed` calls, as the model is about
+/// to be told of `entries`. A call whose action is done
+/// among them is answered with how it ended; one whose
+/// action is not is answered with the id of the action,
+/// which the outcomes the model is told of later name. Also
 /// gives the actions that were answered with how they
 /// ended: their outcomes are no news. Results are written
 /// through `log`.
@@ -1189,7 +1177,7 @@ pub fn results(
     owed: &[Owed],
     entries: &[LogEntry],
     log: &LogEncoder<&JsonTools>,
-) -> (Vec<Value>, HashSet<Uuid>) {
+) -> (Vec<Told>, HashSet<Uuid>) {
     let ended: HashMap<Uuid, &Conclusion> = entries
         .iter()
         .filter_map(|entry| {

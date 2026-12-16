@@ -15,6 +15,7 @@ use std::{
 };
 
 use holliday::{
+    controllers::json::{JsonTool, JsonTools},
     core::{
         action::{
             ContinueActionType,
@@ -52,6 +53,7 @@ use holliday::{
         },
     },
     runner::{ConfiguredController, RunError, Runner},
+    tools::{edit::EditTool, root::Root, shell::ShellTool},
 };
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Semaphore};
@@ -352,6 +354,36 @@ impl Tool for Meets {
         self.0.wait().await;
         Ok(json!("met"))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Built-in tools, as a model is offered them
+// ---------------------------------------------------------------------------
+
+/// The tool `shell` as a controller is shown it.
+pub fn shell() -> ToolDefinition {
+    ToolDefinition {
+        name:        String::from("shell"),
+        description: String::from("Runs a command."),
+    }
+}
+
+/// The JSON views of the tools a model can use in the
+/// tests: a shell and an editor.
+pub fn views() -> JsonTools {
+    JsonTools::from([
+        (
+            String::from("shell"),
+            Arc::new(ShellTool::new("/"))
+                as Arc<dyn JsonTool>,
+        ),
+        (
+            String::from("edit"),
+            Arc::new(EditTool {
+                dir: Root("/".into()),
+            }) as Arc<dyn JsonTool>,
+        ),
+    ])
 }
 
 // ---------------------------------------------------------------------------

@@ -1,21 +1,20 @@
 //! A controller that asks Claude what to do.
 
 pub mod api;
-pub mod translate;
+mod session;
 pub mod warm;
 
-use std::{
-    collections::HashSet,
-    num::NonZeroU64,
-    time::{Duration, Instant},
-};
+use std::{num::NonZeroU64, time::Duration};
 
-pub use api::{Effort, Usage};
+pub use api::Effort;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::Value;
+use session::Session;
 use uuid::Uuid;
 
+pub use crate::controllers::llm::{Cost, Usage};
+use crate::controllers::{json::JsonTools, llm};
 use crate::core::{
     controller::{
         Controller,
@@ -28,19 +27,9 @@ use crate::core::{
         Reasoned,
         RecordedDecisionType,
     },
-    log::LogEntry,
-    outcome::OutcomeStatus,
     task::Task,
     tool::ToolDefinition,
 };
-use crate::{
-    controllers::json::JsonTools,
-    serial::log::LogEncoder,
-};
-
-/// How many replies Claude gets to make one decision,
-/// before the controller gives up on it.
-const ATTEMPTS: usize = 3;
 
 /// Decides by holding one conversation with Claude per
 /// task: Claude is told what has happened on the task since
@@ -163,154 +152,11 @@ impl ClaudeController {
     }
 }
 
-/// The conversation with Claude about a task, and where it
-/// stands.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Conversation {
-    /// Tells this conversation apart from others of the
-    /// same task, and keys its warmer. Kept with the
-    /// memory, so that it is the same across decisions.
-    pub id:    Uuid,
-    /// The messages so far. Only ever added to, as Claude
-    /// does not take a conversation that was changed
-    /// behind it.
-    messages:  Vec<Value>,
-    /// How many entries of the task's log Claude has been
-    /// told of.
-    told:      usize,
-    /// The calls of Claude's last reply, which are owed
-    /// results once the runner has recorded the decision
-    /// it made.
-    calls:     Vec<Value>,
-    /// The calls of Claude's last reply with the actions
-    /// the runner recorded them as, which are answered
-    /// when Claude is next told where the task
-    /// stands: with how each action ended, if it is done
-    /// by then.
-    owed:      Vec<translate::Owed>,
-    /// The ids of the decisions Claude made, which are no
-    /// news to it.
-    decisions: HashSet<Uuid>,
-    /// The actions Claude started that are not done, as
-    /// far as it has been told.
-    running:   HashSet<Uuid>,
-    /// Every action in the log Claude has been told of:
-    /// those it can cancel or wait on.
-    known:     HashSet<Uuid>,
-}
-
-impl Default for Conversation {
-    fn default() -> Self {
-        Conversation {
-            id:        Uuid::new_v4(),
-            messages:  Vec::new(),
-            told:      0,
-            calls:     Vec::new(),
-            owed:      Vec::new(),
-            decisions: HashSet::new(),
-            running:   HashSet::new(),
-            known:     HashSet::new(),
-        }
-    }
-}
-
-impl Conversation {
-    /// Adds a message telling Claude where the task stands
-    /// now.
-    fn catch_up(
-        &mut self,
-        task: &Task,
-        tools: &JsonTools,
-    ) -> Result<(), String> {
-        let log = LogEncoder::new(tools, &task.log.entries);
-        let entries = &task.log.entries;
-        let unseen =
-            &entries[self.told.min(entries.len())..];
-        for entry in unseen {
-            self.known.extend(entry.started());
-            if let LogEntry::Outcome(outcome) = entry
-                && matches!(
-                    outcome.status,
-                    OutcomeStatus::Done(_)
-                )
-            {
-                self.running.remove(&outcome.action_id);
-            }
-        }
-
-        let (mut content, answered) = translate::results(
-            &std::mem::take(&mut self.owed),
-            unseen,
-            &log,
-        );
-        if self.messages.is_empty() {
-            content.push(translate::text(
-                translate::briefing(task, &log)?,
-            ));
-        } else if let Some(news) = translate::news(
-            unseen,
-            &self.decisions,
-            &answered,
-            &log,
-        )? {
-            content.push(translate::text(news));
-        } else if content.is_empty() {
-            content.push(translate::text(
-                "Nothing has happened on the task since your last decision.",
-            ));
-        }
-        self.told = entries.len();
-        self.say("user", content);
-        Ok(())
-    }
-
-    fn say(
-        &mut self,
-        role: &str,
-        content: Vec<Value>,
-    ) {
-        self.messages.push(
-            json!({ "role": role, "content": content }),
-        );
-    }
-
-    /// Takes in the ids the runner gave Claude's last
-    /// decision and its actions, which its calls are
-    /// answered with.
-    fn recorded(
-        &mut self,
-        decision: &Identified<RecordedDecisionType>,
-    ) {
-        self.owed = translate::owed(
-            &std::mem::take(&mut self.calls),
-            decision,
-        );
-        self.decisions.insert(decision.id);
-        if let DecisionType::Continue {
-            actions,
-            ..
-        } = &decision.data
-        {
-            self.running.extend(
-                actions.iter().map(|action| action.id),
-            );
-        }
-    }
-}
-
-/// What a decision cost.
-#[derive(Debug, Serialize)]
-pub struct Cost {
-    /// The model that made the decision.
-    pub model: String,
-    /// The tokens billed for it, over all the replies it
-    /// took, and the spend of keeping the cache warm since
-    /// the last decision. If fallbacks changed the
-    /// model, those pings may have been answered by
-    /// another model than `model`.
-    pub usage: Usage,
-}
+/// The conversation with Claude about a task. Its messages
+/// are kept as the JSON the API speaks, since what Claude
+/// said has to be sent back to it exactly as it was
+/// received.
+pub type Conversation = llm::Conversation<Value>;
 
 impl Controller for ClaudeController {
     type Memory = Conversation;
@@ -336,13 +182,6 @@ impl Controller for ClaudeController {
                     self.api_key_env
                 ))
             })?;
-        let tools =
-            translate::tools(task, tools, &self.tools)
-                .map_err(ControllerError::InvalidTask)?;
-
-        let system =
-            translate::system(system_prompt, decide_again);
-
         // Task names repeat (every run has a "plan", say),
         // and `Task` has no id of its own. The conversation
         // id, a fresh UUID per conversation, is what keeps
@@ -352,156 +191,61 @@ impl Controller for ClaudeController {
         // belief that the name is enough.
         let key = (task.name.clone(), conversation.id);
         self.warmers.stop(key.clone());
+        let warming = self.warmers.take_usage(key.clone());
 
-        conversation.catch_up(task, &self.tools).map_err(
-            |error| {
-                ControllerError::InvalidTask(format!(
-                    "The task's log cannot be told to Claude: {error}"
-                ))
-            },
-        )?;
-        let mut usage =
-            self.warmers.take_usage(key.clone());
-        for _ in 0..ATTEMPTS {
-            let request = api::Request {
-                model:         &self.model,
-                max_tokens:    self.max_tokens,
-                system:        &system,
-                messages:      &conversation.messages,
-                tools:         &tools,
-                output_config: api::OutputConfig {
-                    effort: self.effort,
+        let mut session = Session::new(self, api_key);
+        let (decision, mut cost) = llm::decide(
+            &mut session,
+            task,
+            tools,
+            &self.tools,
+            system_prompt,
+            decide_again,
+            conversation,
+        )
+        .await?;
+        cost.usage += warming;
+
+        // A decision that failed schedules no warmer: the
+        // controller is failing, and its conversation is
+        // left cold rather than pinged.
+        match (&decision.data, session.sent) {
+            // An ending task has no further decision to
+            // save a cache for, so the warmer is dropped.
+            // This holds for on-call controllers too:
+            // `DecideAgain` does not tell them from
+            // standing ones, so an on-call end is not kept
+            // warm.
+            (
+                DecisionType::End {
+                    ..
                 },
-                cache_control: api::CacheControl::default(),
-                fallbacks:     self
-                    .fallbacks
-                    .then_some("default"),
-            };
-            let sent_at = Instant::now();
-            let reply = api::send(
-                &self.base_url,
-                &api_key,
-                &request,
-            )
-            .await
-            .map_err(ControllerError::Unavailable)?;
-            // Kept as sent, so that it can be resent to
-            // keep the cache warm.
-            let sent = self.keep_warm.then(|| {
-                (api::Sent::of(&request), sent_at)
-            });
-            usage += reply.usage;
-
-            // Error and refusal paths schedule no warmer:
-            // the controller is failing, and its
-            // conversation is left cold rather than pinged.
-            match reply.stop_reason.as_deref() {
-                Some("refusal") => {
-                    let details = reply
-                        .stop_details
-                        .unwrap_or(Value::Null);
-                    return Err(
-                        ControllerError::Unavailable(
-                            format!(
-                                "Claude declined to decide: {details}"
-                            ),
-                        ),
-                    );
-                }
-                Some("max_tokens") => {
-                    return Err(
-                        ControllerError::Unavailable(
-                            format!(
-                                "Claude's reply was cut off at max_tokens ({}).",
-                                self.max_tokens
-                            ),
-                        ),
-                    );
-                }
-                // Asking again would send the same
-                // conversation, which is the one that does
-                // not fit.
-                Some("model_context_window_exceeded") => {
-                    return Err(
-                        ControllerError::Unavailable(
-                            String::from(
-                                "The conversation about the task no longer fits in the model's context window.",
-                            ),
-                        ),
-                    );
-                }
-                _ => {}
+                _,
+            ) => self.warmers.forget(key),
+            (
+                DecisionType::Continue {
+                    ..
+                },
+                Some((sent, sent_at)),
+            ) => {
+                tracing::debug!(
+                    "Keeping the cache of a conversation warm while it is idle"
+                );
+                self.warmers.start(
+                    key,
+                    self.warm_settings(&session.api_key),
+                    sent,
+                    sent_at,
+                );
             }
-
-            let decided = translate::decision(
-                &reply.content,
-                &conversation.running,
-                &conversation.known,
-                &self.tools,
-            );
-            conversation.say("assistant", reply.content);
-            match decided {
-                Ok(decided) => {
-                    conversation.calls = decided.calls;
-                    match (&decided.decision.data, sent) {
-                        // An ending task has no further
-                        // decision to save a cache for, so
-                        // the warmer is dropped. This holds
-                        // for on-call controllers too:
-                        // `DecideAgain` does not tell them
-                        // from standing ones, so an on-call
-                        // end is not kept warm.
-                        (
-                            DecisionType::End {
-                                ..
-                            },
-                            _,
-                        ) => self.warmers.forget(key),
-                        (
-                            DecisionType::Continue {
-                                ..
-                            },
-                            Some((sent, sent_at)),
-                        ) => {
-                            tracing::debug!(
-                                "Keeping the cache of a conversation warm while it is idle"
-                            );
-                            self.warmers.start(
-                                key,
-                                self.warm_settings(
-                                    &api_key,
-                                ),
-                                sent,
-                                sent_at,
-                            );
-                        }
-                        (
-                            DecisionType::Continue {
-                                ..
-                            },
-                            None,
-                        ) => {}
-                    }
-                    return Ok((
-                        decided.decision,
-                        Cost {
-                            model: reply.model,
-                            usage,
-                        },
-                    ));
-                }
-                Err(answer) => {
-                    tracing::debug!(
-                        "Claude's reply was no decision; asking again with: {}",
-                        json!(answer)
-                    );
-                    conversation.say("user", answer);
-                }
-            }
+            (
+                DecisionType::Continue {
+                    ..
+                },
+                None,
+            ) => {}
         }
-        Err(ControllerError::Unavailable(format!(
-            "Claude made no decision in {ATTEMPTS} replies."
-        )))
+        Ok((decision, cost))
     }
 
     fn can_use(

@@ -1,6 +1,5 @@
-//! The Claude controller: what Claude is offered and told,
-//! how its replies are read as decisions, and what the
-//! controller does when there is none.
+//! The Claude controller, against a stand-in for its API:
+//! what it sends, and what it does with the replies.
 
 mod common;
 
@@ -9,65 +8,28 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use common::{decided, erased, task, with_controllers};
+use common::{decided, erased, shell, task, views};
 use holliday::{
-    controllers::claude::{
-        ClaudeController,
-        Conversation,
-        translate::{
-            decision,
-            news,
-            owed,
-            results,
-            text,
-            tools,
-        },
-    },
-    controllers::json::{JsonTool, JsonTools},
+    controllers::claude::{ClaudeController, Conversation},
     core::{
-        action::{
-            ContinueActionType,
-            ContinueActionTypeKind,
-            EndActionType,
-            WaitUntil,
-        },
+        action::ContinueActionTypeKind,
         controller::{
             Controller,
             ControllerError,
             DecideAgain,
         },
-        decision::Decision,
-        decision::{
-            DecisionType,
-            Identified,
-            Reasoned,
-            RecordedDecisionType,
-        },
+        decision::DecisionType,
         log::LogEntry,
-        outcome::{
-            ActionResult,
-            Conclusion,
-            Outcome,
-            OutcomeStatus,
-        },
-        task::{Participant, Task},
-        tool::{ToolDefinition, ToolValue},
+        task::Task,
     },
     runner::{ConfiguredController, Runner},
-    serial::log::LogEncoder,
     tools::shell::ShellTool,
-    tools::{
-        edit::EditTool,
-        root::Root,
-        shell::{ShellProgress, ShellToolOutput},
-    },
 };
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
 };
-use uuid::Uuid;
 
 fn tool_use(
     id: &str,
@@ -75,623 +37,6 @@ fn tool_use(
     input: Value,
 ) -> Value {
     json!({ "type": "tool_use", "id": id, "name": name, "input": input })
-}
-
-// ---------------------------------------------------------------------------
-// What Claude is offered
-// ---------------------------------------------------------------------------
-
-fn shell() -> ToolDefinition {
-    ToolDefinition {
-        name:        String::from("shell"),
-        description: String::from("Runs a command."),
-    }
-}
-
-/// The JSON views of the tools Claude can use in these
-/// tests: a shell and an editor.
-fn views() -> JsonTools {
-    JsonTools::from([
-        (
-            String::from("shell"),
-            Arc::new(ShellTool::new("/"))
-                as Arc<dyn JsonTool>,
-        ),
-        (
-            String::from("edit"),
-            Arc::new(EditTool {
-                dir: Root("/".into()),
-            }) as Arc<dyn JsonTool>,
-        ),
-    ])
-}
-
-/// What Claude is told `entries` through, which follow the
-/// decision `recorded` on the task's log.
-fn told_after(
-    recorded: &Identified<RecordedDecisionType>,
-    entries: &[LogEntry],
-) -> Vec<LogEntry> {
-    let mut log = vec![LogEntry::Decision(Decision {
-        controller:    String::from("main"),
-        decision_type: recorded.clone(),
-        invocation:    None,
-        metadata:      Value::Null,
-    })];
-    log.extend_from_slice(entries);
-    log
-}
-
-fn names(
-    task: &Task,
-    definitions: &[ToolDefinition],
-) -> Vec<String> {
-    tools(task, definitions, &views())
-        .unwrap()
-        .into_iter()
-        .map(|tool| tool.name)
-        .collect()
-}
-
-#[test]
-fn claude_is_offered_what_the_task_allows() {
-    let mut task = task(&["main"], &["shell"]);
-    assert_eq!(
-        names(&task, &[shell()]),
-        [
-            "shell",
-            "start_task",
-            "cancel",
-            "wait",
-            "message",
-            "complete",
-            "reject"
-        ]
-    );
-
-    // A task that cannot be forked has no subtasks to
-    // start.
-    task.settings.is_forkable = false;
-    assert_eq!(
-        names(&task, &[shell()]),
-        [
-            "shell", "cancel", "wait", "message",
-            "complete", "reject"
-        ]
-    );
-
-    // The task can always be ended.
-    task.settings.continue_actions_allowed =
-        HashSet::from([ContinueActionTypeKind::Wait]);
-    assert_eq!(
-        names(&task, &[shell()]),
-        ["wait", "complete", "reject"]
-    );
-}
-
-#[test]
-fn claude_can_invoke_the_controllers_of_the_task_on_call_where_the_task_allows_it()
- {
-    let mut task = with_controllers(
-        vec![
-            Participant::standing("main"),
-            Participant::on_call("reviewer"),
-            Participant::on_call("auditor"),
-        ],
-        &[],
-    );
-    let offered = tools(&task, &[], &views()).unwrap();
-    let invoke = offered
-        .iter()
-        .find(|tool| tool.name == "invoke")
-        .expect("invoke should be offered");
-    assert_eq!(
-        invoke.input_schema["properties"]["controller"]["enum"],
-        json!(["reviewer", "auditor"])
-    );
-
-    // Not where the task does not allow it.
-    task.settings
-        .continue_actions_allowed
-        .remove(&ContinueActionTypeKind::Invoke);
-    assert!(
-        !names(&task, &[])
-            .contains(&String::from("invoke"))
-    );
-    // Nor where no controller is on call (as in
-    // `claude_is_offered_what_the_task_allows`).
-}
-
-// ---------------------------------------------------------------------------
-// How Claude's replies are read
-// ---------------------------------------------------------------------------
-
-/// The decision as the runner records it: with an id for it
-/// and each of its actions.
-fn record(
-    decision: Reasoned<DecisionType>
-) -> Identified<RecordedDecisionType> {
-    fn identify<A>(reasoned: Reasoned<A>) -> Identified<A> {
-        Identified {
-            id:        Uuid::new_v4(),
-            data:      reasoned.data,
-            reasoning: reasoned.reasoning,
-        }
-    }
-    let data = match decision.data {
-        DecisionType::Continue {
-            sequential,
-            actions,
-        } => {
-            DecisionType::Continue {
-                sequential,
-                actions: actions
-                    .into_iter()
-                    .map(identify)
-                    .collect(),
-            }
-        }
-        DecisionType::End {
-            action,
-        } => {
-            DecisionType::End {
-                action: identify(action),
-            }
-        }
-    };
-    identify(Reasoned {
-        data,
-        reasoning: decision.reasoning,
-    })
-}
-
-#[test]
-fn a_wait_that_names_nothing_waits_on_all_that_earlier_replies_started_and_is_running()
- {
-    let earlier = Uuid::new_v4();
-    let content = [
-        tool_use(
-            "a",
-            "shell",
-            json!({ "purpose": "look", "input": { "command": "ls" } }),
-        ),
-        tool_use(
-            "b",
-            "wait",
-            json!({ "purpose": "need the listing" }),
-        ),
-    ];
-
-    let decided = decision(
-        &content,
-        &HashSet::from([earlier]),
-        &HashSet::from([earlier]),
-        &views(),
-    )
-    .ok()
-    .unwrap();
-
-    let DecisionType::Continue {
-        actions,
-        ..
-    } = &decided.decision.data
-    else {
-        panic!("should continue")
-    };
-    let ContinueActionType::Wait {
-        action_ids,
-        until,
-        ..
-    } = &actions[1].data
-    else {
-        panic!("should wait")
-    };
-    assert_eq!(*until, WaitUntil::Done);
-    // Not on the command of the same reply, which has no id
-    // yet.
-    assert_eq!(*action_ids, [earlier]);
-    assert_eq!(
-        decided.decision.reasoning,
-        "look\nneed the listing"
-    );
-    // Each call is answered once the runner has recorded
-    // the decision, with the id it gave the call's action:
-    // here the command is still running, and the wait is
-    // over.
-    let recorded = record(decided.decision);
-    let DecisionType::Continue {
-        actions,
-        ..
-    } = &recorded.data
-    else {
-        panic!("should continue")
-    };
-    let entries = [done(
-        actions[1].id,
-        Conclusion::Finished {
-            result: ActionResult::None,
-        },
-    )];
-    let views = views();
-    let log = told_after(&recorded, &entries);
-    let (results, answered) = results(
-        &owed(&decided.calls, &recorded),
-        &entries,
-        &LogEncoder::new(&views, &log),
-    );
-    assert_eq!(results.len(), 2);
-    assert_eq!(results[0]["tool_use_id"], "a");
-    assert_eq!(
-        results[0]["content"],
-        format!("Started as action {}.", actions[0].id)
-    );
-    assert_eq!(
-        results[1]["content"],
-        format!(
-            "The wait is over. It was action {}.",
-            actions[1].id
-        )
-    );
-    assert_eq!(answered, HashSet::from([actions[1].id]));
-}
-
-#[test]
-fn a_reply_runs_in_order_when_any_of_its_calls_asks_for_it_and_side_by_side_otherwise()
- {
-    let edit = |id: &str, sequential: Option<bool>| {
-        let mut input = json!({ "purpose": "edit", "input": { "path": "a.rs", "old": "a", "new": "b" } });
-        if let Some(sequential) = sequential {
-            input["sequential"] = json!(sequential);
-        }
-        tool_use(id, "edit", input)
-    };
-    let sequential = |content: &[Value]| {
-        let decided = decision(
-            content,
-            &HashSet::new(),
-            &HashSet::new(),
-            &views(),
-        )
-        .ok()
-        .unwrap();
-        let DecisionType::Continue {
-            sequential,
-            actions,
-        } = decided.decision.data
-        else {
-            panic!("should continue")
-        };
-        assert_eq!(actions.len(), content.len());
-        sequential
-    };
-
-    assert!(!sequential(&[
-        edit("a", None),
-        edit("b", None)
-    ]));
-    assert!(!sequential(&[
-        edit("a", Some(false)),
-        edit("b", None)
-    ]));
-    assert!(sequential(&[
-        edit("a", None),
-        edit("b", Some(true))
-    ]));
-    assert!(sequential(&[
-        edit("a", Some(true)),
-        edit("b", Some(false))
-    ]));
-}
-
-fn done(
-    action_id: Uuid,
-    conclusion: Conclusion,
-) -> LogEntry {
-    LogEntry::Outcome(Outcome {
-        action_id,
-        status: OutcomeStatus::Done(conclusion),
-    })
-}
-
-fn progress(
-    action_id: Uuid,
-    output: &str,
-) -> LogEntry {
-    LogEntry::Outcome(Outcome {
-        action_id,
-        status: OutcomeStatus::Progressing {
-            progress: Some(ToolValue::new(ShellProgress {
-                output: output.to_string(),
-            })),
-        },
-    })
-}
-
-#[test]
-fn a_call_whose_action_is_done_by_the_time_claude_is_asked_again_is_answered_with_how_it_ended()
- {
-    let shell = |id: &str, command: &str| {
-        tool_use(
-            id,
-            "shell",
-            json!({ "purpose": "run", "input": { "command": command } }),
-        )
-    };
-    let content = [
-        shell("a", "cargo test"),
-        shell("b", "false"),
-        shell("c", "cargo build"),
-        tool_use(
-            "d",
-            "message",
-            json!({ "purpose": "tell them", "message": "Testing." }),
-        ),
-    ];
-    let decided = decision(
-        &content,
-        &HashSet::new(),
-        &HashSet::new(),
-        &views(),
-    )
-    .ok()
-    .unwrap();
-    let recorded = record(decided.decision);
-    let DecisionType::Continue {
-        actions,
-        ..
-    } = &recorded.data
-    else {
-        panic!("should continue")
-    };
-    let [tested, failed, building, told] =
-        [0, 1, 2, 3].map(|index| actions[index].id);
-    let output = ShellToolOutput {
-        exit_code:     Some(0),
-        output:        String::from("ok\n2 passed\n"),
-        truncated:     false,
-        session_ended: false,
-    };
-    let entries = [
-        progress(tested, "ok\n"),
-        progress(building, "Compiling holliday\n"),
-        done(
-            told,
-            Conclusion::Finished {
-                result: ActionResult::None,
-            },
-        ),
-        progress(tested, "2 passed\n"),
-        done(
-            tested,
-            Conclusion::Finished {
-                result: ActionResult::Tool(ToolValue::new(
-                    output,
-                )),
-            },
-        ),
-        done(
-            failed,
-            Conclusion::Failed {
-                error: String::from("It exited with 1."),
-                log:   None,
-            },
-        ),
-    ];
-
-    let views = views();
-    let log = told_after(&recorded, &entries);
-    let log = LogEncoder::new(&views, &log);
-    let (results, answered) = results(
-        &owed(&decided.calls, &recorded),
-        &entries,
-        &log,
-    );
-
-    // What the command wrote is given as it is, not escaped
-    // in JSON with the rest of its result.
-    assert_eq!(results[0]["tool_use_id"], "a");
-    assert_eq!(
-        results[0]["content"],
-        format!(
-            "Action {tested} finished.\n{{\"exit_code\":0,\"session_ended\":false,\"truncated\":false}}\n<output>\nok\n2 passed\n</output>"
-        )
-    );
-    assert_eq!(results[0]["is_error"], false);
-    assert_eq!(
-        results[1]["content"],
-        format!(
-            "Action {failed} failed: It exited with 1."
-        )
-    );
-    assert_eq!(results[1]["is_error"], true);
-    // One that is still running is answered with its id,
-    // which the outcomes Claude is told of name.
-    assert_eq!(
-        results[2]["content"],
-        format!("Started as action {building}.")
-    );
-    assert_eq!(
-        results[3]["content"],
-        format!("Sent as action {told}.")
-    );
-    assert_eq!(
-        answered,
-        HashSet::from([tested, failed, told])
-    );
-
-    // Claude is not told again what the results told it:
-    // progress included.
-    let news =
-        news(&entries, &HashSet::new(), &answered, &log)
-            .unwrap()
-            .unwrap();
-    assert_eq!(news.lines().count(), 1, "{news}");
-    assert!(
-        news.contains(&building.to_string())
-            && news.contains("Compiling"),
-        "{news}"
-    );
-}
-
-#[test]
-fn each_call_of_a_reply_is_an_action_of_the_decision() {
-    let (running, watched) =
-        (Uuid::new_v4(), Uuid::new_v4());
-    let settings = serde_json::to_value(
-        task(&["main"], &["shell"]).settings,
-    )
-    .unwrap();
-    let content = [
-        text("Changing course."),
-        tool_use(
-            "a",
-            "cancel",
-            json!({ "purpose": "too slow", "action_id": running }),
-        ),
-        tool_use(
-            "b",
-            "start_task",
-            json!({ "purpose": "split it", "name": "half", "goal": "Do half", "settings": settings }),
-        ),
-        tool_use(
-            "c",
-            "wait",
-            json!({ "purpose": "watch", "action_ids": [watched], "until": "progress" }),
-        ),
-    ];
-
-    let decided = decision(
-        &content,
-        &HashSet::from([running]),
-        &HashSet::from([running, watched]),
-        &views(),
-    )
-    .ok()
-    .unwrap();
-
-    // What Claude said is the reasoning of the decision;
-    // each call keeps its own.
-    assert_eq!(
-        decided.decision.reasoning,
-        "Changing course."
-    );
-    let DecisionType::Continue {
-        sequential,
-        actions,
-    } = &decided.decision.data
-    else {
-        panic!("should continue")
-    };
-    assert!(!sequential);
-    assert_eq!(actions.len(), 3);
-    assert!(
-        matches!(&actions[0].data, ContinueActionType::Cancel { action_id } if *action_id == running)
-    );
-    assert_eq!(actions[0].reasoning, "too slow");
-    assert!(
-        matches!(&actions[1].data, ContinueActionType::Task { name, goal, .. } if name == "half" && goal == "Do half")
-    );
-    // A wait that names its actions waits on those alone.
-    assert!(matches!(
-        &actions[2].data,
-        ContinueActionType::Wait { action_ids, until: WaitUntil::Progress, .. } if *action_ids == [watched]
-    ));
-    // Every call is answered, in order.
-    let recorded = record(decided.decision);
-    let views = views();
-    let log = told_after(&recorded, &[]);
-    let (results, _) = results(
-        &owed(&decided.calls, &recorded),
-        &[],
-        &LogEncoder::new(&views, &log),
-    );
-    let answered: Vec<&str> = results
-        .iter()
-        .filter_map(|result| result["tool_use_id"].as_str())
-        .collect();
-    assert_eq!(answered, ["a", "b", "c"]);
-}
-
-#[test]
-fn a_call_that_ends_the_task_is_the_whole_decision() {
-    let content = [tool_use(
-        "a",
-        "reject",
-        json!({ "report": "not worth it" }),
-    )];
-
-    let decided = decision(
-        &content,
-        &HashSet::new(),
-        &HashSet::new(),
-        &views(),
-    )
-    .ok()
-    .unwrap();
-
-    let DecisionType::End {
-        action,
-    } = &decided.decision.data
-    else {
-        panic!("should end the task")
-    };
-    assert!(matches!(action.data, EndActionType::Reject));
-    assert_eq!(action.reasoning, "not worth it");
-    assert!(decided.calls.is_empty());
-}
-
-#[test]
-fn a_reply_that_is_no_decision_is_answered_call_by_call() {
-    let content = [
-        tool_use(
-            "a",
-            "shell",
-            json!({ "input": { "command": "ls" } }),
-        ),
-        tool_use(
-            "b",
-            "complete",
-            json!({ "report": "done" }),
-        ),
-    ];
-
-    let answer = decision(
-        &content,
-        &HashSet::new(),
-        &HashSet::new(),
-        &views(),
-    )
-    .err()
-    .unwrap();
-
-    assert_eq!(answer.len(), 2);
-    assert!(answer.iter().all(|result| {
-        result["type"] == "tool_result"
-            && result["is_error"] == true
-    }));
-    assert_eq!(answer[0]["tool_use_id"], "a");
-    assert!(
-        answer[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("purpose")
-    );
-    assert!(
-        answer[1]["content"]
-            .as_str()
-            .unwrap()
-            .contains("only call")
-    );
-
-    let answer = decision(
-        &[text("All done!")],
-        &HashSet::new(),
-        &HashSet::new(),
-        &views(),
-    )
-    .err()
-    .unwrap();
-    assert_eq!(answer[0]["type"], "text");
 }
 
 // ---------------------------------------------------------------------------
@@ -797,7 +142,7 @@ fn reply(content: Value) -> Value {
         "model": "claude-opus-5-5",
         "content": content,
         "stop_reason": "tool_use",
-        "usage": { "input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": null },
+        "usage": { "input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 3, "cache_read_input_tokens": null },
     })
 }
 
@@ -1040,6 +385,53 @@ async fn claude_gets_three_replies_to_make_a_decision() {
 }
 
 #[tokio::test]
+async fn the_calls_of_an_invalid_reply_are_answered_in_one_message()
+ {
+    let (base_url, requests) = serve(vec![
+        ok(reply(json!([
+            tool_use(
+                "toolu_1",
+                "shell",
+                json!({ "input": { "command": "ls" } })
+            ),
+            tool_use(
+                "toolu_2",
+                "wait",
+                json!({ "purpose": "see it" })
+            ),
+        ]))),
+        complete_call(),
+    ])
+    .await;
+
+    decide(&controller(&base_url)).await.unwrap();
+
+    let requests = requests.lock().unwrap();
+    let messages =
+        requests[1]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[2]["role"], "user");
+    let answers =
+        messages[2]["content"].as_array().unwrap();
+    assert_eq!(answers.len(), 2);
+    for (answer, id) in
+        answers.iter().zip(["toolu_1", "toolu_2"])
+    {
+        assert_eq!(answer["type"], "tool_result");
+        assert_eq!(answer["tool_use_id"], id);
+        assert_eq!(answer["is_error"], true);
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_cannot_be_built_is_an_error() {
+    let why =
+        unavailable(decide(&controller("not a url")).await);
+
+    assert!(why.contains("builder error"), "{why}");
+}
+
+#[tokio::test]
 async fn a_request_that_was_rate_limited_is_sent_again() {
     let limited = Answer {
         status:  429,
@@ -1060,7 +452,7 @@ async fn a_request_that_was_rate_limited_is_sent_again() {
     assert_eq!(cost["model"], "claude-opus-5-5");
     assert_eq!(
         cost["usage"],
-        json!({ "input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0 })
+        json!({ "input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 3, "cache_read_input_tokens": 0 })
     );
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
