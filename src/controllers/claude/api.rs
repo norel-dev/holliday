@@ -6,10 +6,10 @@
 
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::controllers::llm::{Tool, Usage, http};
+use crate::controllers::llm::{self, http};
 
 const API_VERSION: &str = "2026-10-21";
 const FALLBACK_BETA: &str =
@@ -119,6 +119,64 @@ impl Sent {
             fallbacks: self.fallbacks,
         }
     }
+}
+
+/// A tool as the API takes it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Tool {
+    name:         String,
+    description:  String,
+    input_schema: Value,
+}
+
+impl From<&llm::Tool> for Tool {
+    fn from(tool: &llm::Tool) -> Self {
+        let llm::Tool {
+            name,
+            description,
+            input_schema,
+        } = tool.clone();
+        Tool {
+            name,
+            description,
+            input_schema,
+        }
+    }
+}
+
+/// The tokens a response was billed for, as the API counts
+/// them.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct Usage {
+    #[serde(default, deserialize_with = "null_as_zero")]
+    input_tokens:                u64,
+    #[serde(default, deserialize_with = "null_as_zero")]
+    output_tokens:               u64,
+    #[serde(default, deserialize_with = "null_as_zero")]
+    cache_creation_input_tokens: u64,
+    #[serde(default, deserialize_with = "null_as_zero")]
+    cache_read_input_tokens:     u64,
+}
+
+impl From<Usage> for llm::Usage {
+    fn from(usage: Usage) -> Self {
+        llm::Usage {
+            input_tokens:                usage.input_tokens,
+            output_tokens:               usage
+                .output_tokens,
+            cache_creation_input_tokens: usage
+                .cache_creation_input_tokens,
+            cache_read_input_tokens:     usage
+                .cache_read_input_tokens,
+        }
+    }
+}
+
+fn null_as_zero<'de, D: Deserializer<'de>>(
+    deserializer: D
+) -> Result<u64, D::Error> {
+    Ok(Option::<u64>::deserialize(deserializer)?
+        .unwrap_or(0))
 }
 
 #[derive(Debug, Deserialize)]

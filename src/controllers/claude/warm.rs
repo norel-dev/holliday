@@ -170,17 +170,16 @@ async fn ping_until_idle<
         .await
         {
             Ok(reply) => {
-                if reply.usage.cache_read_input_tokens == 0
-                {
+                let usage = Usage::from(reply.usage);
+                if usage.cache_read_input_tokens == 0 {
                     tracing::debug!(
                         "A ping found the cache of its conversation expired"
                     );
                 }
                 tracing::debug!(
-                    "Pinged to keep the cache warm: {:?}",
-                    reply.usage
+                    "Pinged to keep the cache warm: {usage:?}"
                 );
-                warmers.record(key.clone(), reply.usage);
+                warmers.record(key.clone(), usage);
             }
             Err(error) => {
                 tracing::warn!(

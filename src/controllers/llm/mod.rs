@@ -9,12 +9,7 @@ pub mod http;
 pub mod translate;
 
 pub use conversation::Conversation;
-use serde::{
-    Deserialize,
-    Deserializer,
-    Serialize,
-    de::DeserializeOwned,
-};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::{
@@ -64,9 +59,9 @@ pub trait Llm: Send {
     ) -> Vec<Self::Message>;
 }
 
-/// A tool as it is offered to a model. Serialized, it is in
-/// the format of Claude; other providers map it to theirs.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// A tool as it is offered to a model, which each
+/// provider's [`Llm`] maps to its own format.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tool {
     pub name:         String,
     pub description:  String,
@@ -122,25 +117,15 @@ pub struct ToolCall {
 /// The tokens a reply was billed for. No token is counted
 /// in more than one field.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Serialize,
-    Deserialize,
+    Debug, Clone, Copy, Default, PartialEq, Serialize,
 )]
 pub struct Usage {
     /// The tokens sent that were neither read from a cache
     /// nor written to one. A provider whose count includes
     /// those has to subtract them.
-    #[serde(default, deserialize_with = "null_as_zero")]
     pub input_tokens:                u64,
-    #[serde(default, deserialize_with = "null_as_zero")]
     pub output_tokens:               u64,
-    #[serde(default, deserialize_with = "null_as_zero")]
     pub cache_creation_input_tokens: u64,
-    #[serde(default, deserialize_with = "null_as_zero")]
     pub cache_read_input_tokens:     u64,
 }
 
@@ -156,13 +141,6 @@ impl std::ops::AddAssign for Usage {
         self.cache_read_input_tokens +=
             other.cache_read_input_tokens;
     }
-}
-
-fn null_as_zero<'de, D: Deserializer<'de>>(
-    deserializer: D
-) -> Result<u64, D::Error> {
-    Ok(Option::<u64>::deserialize(deserializer)?
-        .unwrap_or(0))
 }
 
 /// What a decision cost.

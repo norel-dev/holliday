@@ -54,12 +54,14 @@ impl Llm for Session<'_> {
             keep_warm,
             ..
         } = self.controller;
+        let tools: Vec<api::Tool> =
+            tools.iter().map(api::Tool::from).collect();
         let request = api::Request {
             model,
             max_tokens: *max_tokens,
             system,
             messages,
-            tools,
+            tools: &tools,
             output_config: api::OutputConfig {
                 effort: *effort,
             },
@@ -159,7 +161,7 @@ fn reply(response: api::Response) -> Reply<Value> {
         .collect();
     Reply {
         model: response.model,
-        usage: response.usage,
+        usage: response.usage.into(),
         said,
         calls,
         messages: vec![
