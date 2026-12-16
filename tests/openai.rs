@@ -40,40 +40,45 @@ fn tool_call(
     name: &str,
     arguments: &str,
 ) -> Value {
-    json!({ "id": id, "type": "function", "function": { "name": name, "arguments": arguments } })
+    json!({ "type": "function_call", "id": format!("fc_{id}"), "call_id": id, "name": name, "arguments": arguments })
 }
 
-fn response(
-    message: Value,
-    finish_reason: &str,
-) -> Value {
+/// A message with one part.
+fn message(part: Value) -> Value {
+    json!({ "type": "message", "role": "assistant", "content": [part] })
+}
+
+fn response(output: Value) -> Value {
     json!({
         "model": "some-model-2026",
-        "choices": [{ "index": 0, "message": message, "finish_reason": finish_reason }],
+        "status": "completed",
+        "incomplete_details": null,
+        "error": null,
+        "output": output,
         "usage": {
-            "prompt_tokens": 100,
-            "completion_tokens": 5,
+            "input_tokens": 100,
+            "output_tokens": 5,
             "total_tokens": 105,
-            "prompt_tokens_details": { "cached_tokens": 60, "cache_write_tokens": 30 },
+            "input_tokens_details": { "cached_tokens": 60, "cache_write_tokens": 30 },
         },
     })
 }
 
-/// A reply that makes `calls`, with a field only some
-/// servers have.
-fn calling(calls: Value) -> Answer {
-    ok(response(
-        json!({ "role": "assistant", "content": null, "reasoning_content": "kept", "tool_calls": calls }),
-        "tool_calls",
-    ))
+/// A reply that reasons, then makes `calls`.
+fn calling(calls: &[Value]) -> Answer {
+    let mut output = vec![
+        json!({ "type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "kept" }),
+    ];
+    output.extend_from_slice(calls);
+    ok(response(Value::Array(output)))
 }
 
 fn completing() -> Answer {
-    calling(json!([tool_call(
+    calling(&[tool_call(
         "call_end",
         "complete",
-        r#"{"report": "done"}"#
-    )]))
+        r#"{"report": "done"}"#,
+    )])
 }
 
 fn settings(
@@ -127,15 +132,14 @@ async fn decide(
 async fn a_model_runs_a_task_to_its_end() {
     let (base_url, requests) = serve(vec![
         // No decision: the model is asked again.
-        ok(response(
-            json!({ "role": "assistant", "content": "On it." }),
-            "stop",
-        )),
-        calling(json!([
+        ok(response(json!([message(
+            json!({ "type": "output_text", "text": "On it." })
+        )]))),
+        calling(&[
             tool_call("call_1", "shell", r#"{"purpose": "greet", "input": {"command": "echo hi"}}"#),
             tool_call("call_2", "shell", r#"{"purpose": "greet again", "input": {"command": "echo ho"}}"#),
-        ])),
-        calling(json!([tool_call("call_3", "wait", r#"{"purpose": "see both"}"#)])),
+        ]),
+        calling(&[tool_call("call_3", "wait", r#"{"purpose": "see both"}"#)]),
         completing(),
     ])
     .await;
@@ -165,36 +169,37 @@ async fn a_model_runs_a_task_to_its_end() {
     assert_eq!(requests.len(), 4);
     let first = &requests[0];
     assert_eq!(first["model"], "some-model");
-    assert_eq!(first["messages"][0]["role"], "system");
-    assert_eq!(first["messages"][1]["role"], "user");
+    assert_eq!(first["store"], false);
+    assert!(
+        first["instructions"]
+            .as_str()
+            .unwrap()
+            .starts_with("You are a controller")
+    );
+    assert_eq!(first["input"][0]["role"], "user");
     let tool = &first["tools"][0];
     assert_eq!(tool["type"], "function");
-    assert_eq!(tool["function"]["name"], "shell");
-    assert_eq!(
-        tool["function"]["parameters"]["type"],
-        "object"
-    );
+    assert_eq!(tool["name"], "shell");
+    assert_eq!(tool["parameters"]["type"], "object");
+    // The schemas have optional fields.
+    assert_eq!(tool["strict"], false);
 
     // The conversation only grew, and the reply is sent
     // back as it was received.
-    let before =
-        requests[1]["messages"].as_array().unwrap();
-    let messages =
-        requests[2]["messages"].as_array().unwrap();
-    assert_eq!(messages[..before.len()], before[..]);
-    let reply = &messages[before.len()];
-    assert_eq!(reply["reasoning_content"], "kept");
-    assert_eq!(reply["tool_calls"][0]["id"], "call_1");
-    // Each call is answered right after it, in a message of
-    // its own.
-    for (message, call) in messages[before.len() + 1..]
-        .iter()
-        .zip(["call_1", "call_2"])
+    let before = requests[1]["input"].as_array().unwrap();
+    let input = requests[2]["input"].as_array().unwrap();
+    assert_eq!(input[..before.len()], before[..]);
+    let since = &input[before.len()..];
+    assert_eq!(since[0]["encrypted_content"], "kept");
+    assert_eq!(since[1]["call_id"], "call_1");
+    assert_eq!(since[2]["call_id"], "call_2");
+    // Each call is answered in an item of its own.
+    for (item, call) in
+        since[3..5].iter().zip(["call_1", "call_2"])
     {
-        assert_eq!(message["role"], "tool");
-        assert_eq!(message["tool_call_id"], call);
+        assert_eq!(item["type"], "function_call_output");
+        assert_eq!(item["call_id"], call);
     }
-    assert!(messages.len() >= before.len() + 3);
 }
 
 #[tokio::test]
@@ -239,9 +244,9 @@ async fn arguments_that_are_no_object_are_sent_back_as_one()
 {
     for arguments in ["{\"report\": \"do", "\"done\"", ""] {
         let (base_url, requests) = serve(vec![
-            calling(json!([tool_call(
-                "call_1", "complete", arguments
-            )])),
+            calling(&[tool_call(
+                "call_1", "complete", arguments,
+            )]),
             completing(),
         ])
         .await;
@@ -249,24 +254,22 @@ async fn arguments_that_are_no_object_are_sent_back_as_one()
         decide(&controller(&base_url, "")).await.unwrap();
 
         let requests = requests.lock().unwrap();
-        let messages =
-            requests[1]["messages"].as_array().unwrap();
-        let [.., reply, answer] = &messages[..] else {
-            panic!("too few messages: {messages:?}")
+        let input =
+            requests[1]["input"].as_array().unwrap();
+        let [.., call, answer] = &input[..] else {
+            panic!("too few items: {input:?}")
         };
         let sent: Value = serde_json::from_str(
-            reply["tool_calls"][0]["function"]["arguments"]
-                .as_str()
-                .unwrap(),
+            call["arguments"].as_str().unwrap(),
         )
         .unwrap();
         assert_eq!(
             sent,
             json!({ "invalid_arguments": arguments })
         );
-        assert_eq!(answer["tool_call_id"], "call_1");
+        assert_eq!(answer["call_id"], "call_1");
         assert!(
-            answer["content"]
+            answer["output"]
                 .as_str()
                 .unwrap()
                 .contains("Invalid input"),
@@ -277,29 +280,51 @@ async fn arguments_that_are_no_object_are_sent_back_as_one()
 
 #[tokio::test]
 async fn a_reply_that_cannot_be_decided_by_is_an_error() {
-    let call = json!([tool_call(
-        "call_1",
-        "complete",
-        r#"{"report": "done"}"#
-    )]);
-    let message =
-        json!({ "role": "assistant", "tool_calls": call });
-    let mut none = response(Value::Null, "stop");
-    none["choices"] = json!([]);
+    // Even with a call in it: what was cut off may not be
+    // all the model meant to decide.
+    let ended =
+        |status: &str, reason: Value, error: Value| {
+            let mut body = completing().body;
+            body["status"] = json!(status);
+            body["incomplete_details"] = reason;
+            body["error"] = error;
+            body
+        };
     for (body, why) in [
-        (response(message.clone(), "length"), "cut off"),
         (
-            response(message, "content_filter"),
+            ended(
+                "incomplete",
+                json!({ "reason": "max_output_tokens" }),
+                Value::Null,
+            ),
+            "cut off",
+        ),
+        (
+            ended(
+                "incomplete",
+                json!({ "reason": "content_filter" }),
+                Value::Null,
+            ),
             "content filter",
         ),
         (
-            response(
-                json!({ "role": "assistant", "refusal": "I won't." }),
-                "stop",
+            ended(
+                "failed",
+                Value::Null,
+                json!({ "message": "out of luck" }),
             ),
+            "out of luck",
+        ),
+        (
+            ended("queued", Value::Null, Value::Null),
+            "queued",
+        ),
+        (
+            response(json!([message(
+                json!({ "type": "refusal", "refusal": "I won't." })
+            )])),
             "I won't.",
         ),
-        (none, "no reply"),
     ] {
         let (base_url, requests) =
             serve(vec![ok(body)]).await;
@@ -331,9 +356,7 @@ async fn a_key_is_sent_only_if_the_config_names_one() {
     .unwrap();
 
     let heads = heads.lock().unwrap().clone();
-    assert!(
-        heads[0].starts_with("post /chat/completions ")
-    );
+    assert!(heads[0].starts_with("post /responses "));
     assert!(!heads[0].contains("authorization:"));
     assert!(heads[1].contains("authorization: bearer "));
 
@@ -358,20 +381,29 @@ async fn further_fields_are_sent_as_the_config_gives_them()
 
     decide(&controller(
         &base_url,
-        "[request]\nreasoning_effort = \"low\"\nmax_completion_tokens = 4000\nnested = { on = true }",
+        "[request]\nmax_output_tokens = 4000\nreasoning = { effort = \"low\" }",
     ))
     .await
     .unwrap();
 
     let request = &requests.lock().unwrap()[0];
-    assert_eq!(request["reasoning_effort"], "low");
-    assert_eq!(request["max_completion_tokens"], 4000);
-    assert_eq!(request["nested"], json!({ "on": true }));
+    assert_eq!(request["max_output_tokens"], 4000);
+    assert_eq!(
+        request["reasoning"],
+        json!({ "effort": "low" })
+    );
 }
 
 #[test]
 fn fields_the_controller_depends_on_cannot_be_set() {
-    for field in ["model", "messages", "tools", "stream"] {
+    for field in [
+        "model",
+        "instructions",
+        "input",
+        "tools",
+        "store",
+        "stream",
+    ] {
         let error = settings(
             "http://localhost",
             &format!("[request]\n{field} = true"),

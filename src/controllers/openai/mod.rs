@@ -38,7 +38,7 @@ use crate::{
 };
 
 /// Decides by holding one conversation with a model per
-/// task, through the Chat Completions API: the model is
+/// task, through the Responses API: the model is
 /// told what has happened on the task since it last
 /// decided, and the tools it calls in reply are the
 /// decision.
@@ -56,11 +56,11 @@ pub struct OpenAiController {
     #[serde(default)]
     pub api_key_env: Option<String>,
     /// Further fields of each request, sent to the server
-    /// as they are, such as `max_completion_tokens`,
-    /// `reasoning_effort` or `temperature`. Which there
-    /// are is up to the server and the model. `model`,
-    /// `messages`, `tools` and `stream` cannot be set
-    /// here.
+    /// as they are, such as `max_output_tokens`,
+    /// `reasoning` or `temperature`. Which there are is up
+    /// to the server and the model. `model`,
+    /// `instructions`, `input`, `tools`, `store` and
+    /// `stream` cannot be set here.
     #[serde(default, deserialize_with = "request_fields")]
     pub request:     Map<String, Value>,
     /// The tools the model can use, by the names they are
@@ -92,8 +92,8 @@ fn request_fields<'de, D: Deserializer<'de>>(
 }
 
 /// The conversation with the model about a task. Its
-/// messages are kept as the JSON the API speaks: see
-/// [`api::Request::messages`].
+/// messages are items in the JSON the API speaks: see
+/// [`api::Request::input`].
 pub type Conversation = llm::Conversation<Value>;
 
 impl UsesJsonTools for OpenAiController {
@@ -168,17 +168,15 @@ impl Llm for &OpenAiController {
             .as_deref()
             .map(llm::api_key)
             .transpose()?;
-        let system =
-            json!({ "role": "system", "content": system });
         let tools: Vec<api::Tool> =
             tools.iter().map(api::Tool::from).collect();
         let request = api::Request {
-            model:    &self.model,
-            messages: std::iter::once(&system)
-                .chain(messages)
-                .collect(),
-            tools:    &tools,
-            more:     &self.request,
+            model:        &self.model,
+            instructions: system,
+            input:        messages,
+            tools:        &tools,
+            store:        false,
+            more:         &self.request,
         };
         let response = api::send(
             &self.base_url,
@@ -191,7 +189,7 @@ impl Llm for &OpenAiController {
             .map_err(ControllerError::Unavailable)
     }
 
-    /// A message for each of `told`, as the API takes the
+    /// An item for each of `told`, as the API takes the
     /// result of each call in one of its own. It has no
     /// field for whether a result is an error, which the
     /// content of each that is says.
@@ -210,7 +208,7 @@ impl Llm for &OpenAiController {
                         content,
                         is_error: _,
                     } => {
-                        json!({ "role": "tool", "tool_call_id": call, "content": content })
+                        json!({ "type": "function_call_output", "call_id": call, "output": content })
                     }
                 }
             })
@@ -221,43 +219,26 @@ impl Llm for &OpenAiController {
 /// What the model replied in `response`, or why that is
 /// nothing to decide by.
 fn reply(
-    response: api::Response
+    mut response: api::Response
 ) -> Result<Reply<Value>, String> {
-    let api::Choice {
-        mut message,
-        finish_reason,
-    } = response.choices.into_iter().next().ok_or_else(
-        || String::from("The response has no reply."),
-    )?;
-    if let Some(refusal) = text(&message["refusal"]) {
+    if let Some(why) = unfinished(&response) {
+        return Err(why);
+    }
+    if let Some(refusal) =
+        parts(&response.output, "refusal").next()
+    {
         return Err(format!(
             "The model declined to decide: {refusal}"
         ));
     }
-    match finish_reason.as_deref() {
-        Some("length") => {
-            return Err(String::from(
-                "The model's reply was cut off: it reached the most tokens a reply can take, or the end of the \
-                 context window.",
-            ));
-        }
-        Some("content_filter") => {
-            return Err(String::from(
-                "The model's reply was withheld by the server's content filter.",
-            ));
-        }
-        _ => {}
-    }
 
-    let said = text(&message["content"])
+    let said = parts(&response.output, "output_text")
         .map(String::from)
-        .into_iter()
         .collect();
-    let calls = message
-        .get_mut("tool_calls")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
+    let calls = response
+        .output
+        .iter_mut()
+        .filter(|item| item["type"] == "function_call")
         .map(call)
         .collect();
     Ok(Reply {
@@ -268,31 +249,82 @@ fn reply(
             .unwrap_or_default(),
         said,
         calls,
-        messages: vec![message],
+        messages: response.output,
     })
 }
 
-/// The text `value` holds, if it holds any.
-fn text(value: &Value) -> Option<&str> {
-    value.as_str().filter(|text| !text.is_empty())
+/// Why `response` is not all the model meant to reply, if
+/// it is not.
+fn unfinished(response: &api::Response) -> Option<String> {
+    let reason = response
+        .incomplete_details
+        .as_ref()
+        .and_then(|details| details.reason.as_deref());
+    match (response.status.as_deref(), reason) {
+        (None | Some("completed"), _) => None,
+        (Some("incomplete"), Some("max_output_tokens")) => {
+            Some(String::from(
+                "The model's reply was cut off: it reached the most tokens a reply can take, or the end of the \
+                 context window.",
+            ))
+        }
+        (Some("incomplete"), Some("content_filter")) => {
+            Some(String::from(
+                "The model's reply was withheld by the server's content filter.",
+            ))
+        }
+        (Some(status), reason) => {
+            let error = response
+                .error
+                .as_ref()
+                .map(Value::to_string);
+            Some(format!(
+                "The model's reply is {status}: {}",
+                error.as_deref().or(reason).unwrap_or(
+                    "the server does not say why"
+                )
+            ))
+        }
+    }
 }
 
-/// A call of a reply, read out of `sent`. Arguments that
-/// are not a JSON object are wrapped in one there: a server
+/// The texts of the parts of `kind` in the messages among
+/// `output`. The text of a part is in the field named after
+/// its kind, save for `output_text`.
+fn parts<'a>(
+    output: &'a [Value],
+    kind: &'static str,
+) -> impl Iterator<Item = &'a str> {
+    let field = match kind {
+        "output_text" => "text",
+        kind => kind,
+    };
+    output
+        .iter()
+        .filter(|item| item["type"] == "message")
+        .filter_map(|item| item["content"].as_array())
+        .flatten()
+        .filter(move |part| part["type"] == kind)
+        .filter_map(move |part| part[field].as_str())
+        .filter(|text| !text.is_empty())
+}
+
+/// The call that `item` of a reply is. Arguments that are
+/// not a JSON object are wrapped in one in `item`: a server
 /// may read the arguments of every call it is sent back,
 /// and would fail each later request of the conversation.
-fn call(sent: &mut Value) -> ToolCall {
+fn call(item: &mut Value) -> ToolCall {
     let string = |value: &Value| {
         value.as_str().unwrap_or_default().to_string()
     };
-    let arguments = string(&sent["function"]["arguments"]);
+    let arguments = string(&item["arguments"]);
     let call = ToolCall::from_text(
-        string(&sent["id"]),
-        string(&sent["function"]["name"]),
+        string(&item["call_id"]),
+        string(&item["name"]),
         &arguments,
     );
     if !call.input.is_object() {
-        sent["function"]["arguments"] = Value::String(
+        item["arguments"] = Value::String(
             json!({ "invalid_arguments": arguments })
                 .to_string(),
         );

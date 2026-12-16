@@ -467,7 +467,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Decides by holding one conversation with a model per\ntask, through the Chat Completions API: the model is\ntold what has happened on the task since it last\ndecided, and the tools it calls in reply are the\ndecision.",
+            "description": "Decides by holding one conversation with a model per\ntask, through the Responses API: the model is\ntold what has happened on the task since it last\ndecided, and the tools it calls in reply are the\ndecision.",
             "properties": {
               "api_key_env": {
                 "default": null,
@@ -493,7 +493,7 @@
               "request": {
                 "additionalProperties": true,
                 "default": {},
-                "description": "Further fields of each request, sent to the server\nas they are, such as `max_completion_tokens`,\n`reasoning_effort` or `temperature`. Which there\nare is up to the server and the model. `model`,\n`messages`, `tools` and `stream` cannot be set\nhere.",
+                "description": "Further fields of each request, sent to the server\nas they are, such as `max_output_tokens`,\n`reasoning` or `temperature`. Which there are is up\nto the server and the model. `model`,\n`instructions`, `input`, `tools`, `store` and\n`stream` cannot be set here.",
                 "type": "object"
               },
               "system_prompt": {

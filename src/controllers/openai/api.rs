@@ -1,6 +1,5 @@
-//! The Chat Completions API, as far as the controller uses
-//! it: what OpenAI and the servers compatible with it
-//! speak.
+//! The Responses API, as far as the controller uses it:
+//! what OpenAI and the servers compatible with it speak.
 //!
 //! Knows nothing of tasks or decisions: it changes when the
 //! API does.
@@ -12,38 +11,47 @@ use crate::controllers::llm::{self, http};
 
 #[derive(Serialize)]
 pub struct Request<'a> {
-    pub model:    &'a str,
-    /// The system message, then the conversation. Messages
-    /// are kept as the JSON the API speaks, since servers
-    /// add fields of their own to a reply, which some want
-    /// back.
-    pub messages: Vec<&'a Value>,
-    pub tools:    &'a [Tool],
+    pub model:        &'a str,
+    pub instructions: &'a str,
+    /// The conversation so far. Its items are kept as the
+    /// JSON the API speaks, since what the model put out,
+    /// its reasoning included, has to be sent back as it
+    /// was received.
+    pub input:        &'a [Value],
+    pub tools:        &'a [Tool],
+    /// Whether the server keeps the response. The whole
+    /// conversation is sent each time, so it need not.
+    pub store:        bool,
     /// Further fields of the request, none of them one of
     /// [`RESERVED`].
     #[serde(flatten)]
-    pub more:     &'a Map<String, Value>,
+    pub more:         &'a Map<String, Value>,
 }
 
 /// The fields of a request that are not up to the config:
 /// those of [`Request`], and `stream`, as a streamed
 /// response is not read.
-pub const RESERVED: [&str; 4] =
-    ["model", "messages", "tools", "stream"];
+pub const RESERVED: [&str; 6] = [
+    "model",
+    "instructions",
+    "input",
+    "tools",
+    "store",
+    "stream",
+];
 
 /// A tool as the API takes it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Tool {
     #[serde(rename = "type")]
-    kind:     &'static str,
-    function: Function,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Function {
+    kind:        &'static str,
     name:        String,
     description: String,
     parameters:  Value,
+    /// Whether the model is held to the schema to the
+    /// letter. The API tries to unless told not to, which
+    /// takes a schema without optional fields.
+    strict:      bool,
 }
 
 impl From<&llm::Tool> for Tool {
@@ -54,12 +62,11 @@ impl From<&llm::Tool> for Tool {
             input_schema,
         } = tool.clone();
         Tool {
-            kind:     "function",
-            function: Function {
-                name,
-                description,
-                parameters: input_schema,
-            },
+            kind: "function",
+            name,
+            description,
+            parameters: input_schema,
+            strict: false,
         }
     }
 }
@@ -68,16 +75,22 @@ impl From<&llm::Tool> for Tool {
 pub struct Response {
     /// The model that answered, which may be named more
     /// precisely than the one asked.
-    pub model:   String,
-    pub choices: Vec<Choice>,
+    pub model:              String,
+    /// `completed`, unless something went wrong.
+    pub status:             Option<String>,
+    /// Why the response is `incomplete`, if it is.
+    pub incomplete_details: Option<IncompleteDetails>,
+    /// Why the response `failed`, if it did.
+    pub error:              Option<Value>,
+    #[serde(default)]
+    pub output:             Vec<Value>,
     /// `None` from a server that does not count tokens.
-    pub usage:   Option<Usage>,
+    pub usage:              Option<Usage>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct Choice {
-    pub message:       Value,
-    pub finish_reason: Option<String>,
+pub struct IncompleteDetails {
+    pub reason: Option<String>,
 }
 
 /// The tokens a response was billed for, as the API counts
@@ -85,13 +98,13 @@ pub struct Choice {
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Usage {
     /// All the tokens sent, those of the details included.
-    prompt_tokens:         u64,
-    completion_tokens:     u64,
-    prompt_tokens_details: Option<PromptTokensDetails>,
+    input_tokens:         u64,
+    output_tokens:        u64,
+    input_tokens_details: Option<InputTokensDetails>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
-pub struct PromptTokensDetails {
+pub struct InputTokensDetails {
     cached_tokens:      Option<u64>,
     cache_write_tokens: Option<u64>,
 }
@@ -99,17 +112,17 @@ pub struct PromptTokensDetails {
 impl From<Usage> for llm::Usage {
     fn from(usage: Usage) -> Self {
         let details =
-            usage.prompt_tokens_details.unwrap_or_default();
+            usage.input_tokens_details.unwrap_or_default();
         let read = details.cached_tokens.unwrap_or(0);
         let written =
             details.cache_write_tokens.unwrap_or(0);
         llm::Usage {
             input_tokens:                usage
-                .prompt_tokens
+                .input_tokens
                 .saturating_sub(read)
                 .saturating_sub(written),
             output_tokens:               usage
-                .completion_tokens,
+                .output_tokens,
             cache_creation_input_tokens: written,
             cache_read_input_tokens:     read,
         }
@@ -127,7 +140,7 @@ pub async fn send(
     request: &Request<'_>,
 ) -> Result<Response, String> {
     let url = format!(
-        "{}/chat/completions",
+        "{}/responses",
         base_url.trim_end_matches('/')
     );
     let mut builder =
