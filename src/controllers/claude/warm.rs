@@ -11,7 +11,8 @@ use std::{
 
 use tokio::{task::AbortHandle, time::sleep_until};
 
-use super::api::{self, Sent, Usage};
+use super::api::{self, Sent};
+use crate::controllers::llm::Usage;
 
 /// How a warmer pings: how often, for how long after the
 /// request it keeps warm, and where to.
