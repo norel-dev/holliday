@@ -464,13 +464,64 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Decides by holding one conversation with a model per\ntask, through the Responses API: the model is\ntold what has happened on the task since it last\ndecided, and the tools it calls in reply are the\ndecision.",
+            "properties": {
+              "api_key_env": {
+                "default": null,
+                "description": "The environment variable the API key is read from.\nLeave out for a server that needs no key.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base_url": {
+                "description": "Where the API is reached, up to and including its\nversion, e.g. `https://api.openai.com/v1`.",
+                "type": "string"
+              },
+              "decide_again": {
+                "$ref": "#/$defs/DecideAgain",
+                "default": "on_outcome",
+                "description": "When the controller is asked to decide again on a\ntask it stands on, once the waits of its last\ndecision are over: `on_outcome` (the default), once\nan action made progress or is done, or\n`once_settled`, only once an action is done. It\nholds on every task the controller takes part in,\nsubtasks included."
+              },
+              "model": {
+                "description": "The model that decides, by the name the server has\nfor it.",
+                "type": "string"
+              },
+              "request": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Further fields of each request, sent to the server\nas they are, such as `max_output_tokens`,\n`reasoning` or `temperature`. Which there are is up\nto the server and the model. `model`,\n`instructions`, `input`, `tools`, `store` and\n`stream` cannot be set here.",
+                "type": "object"
+              },
+              "system_prompt": {
+                "default": null,
+                "description": "Handed to the controller on every decision it\nmakes, whatever its type.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "openai"
+              }
+            },
+            "required": [
+              "model",
+              "base_url",
+              "type"
+            ],
+            "type": "object"
           }
         ],
         "properties": {
           "type": {
             "description": "The kind of controller it is, which says what settings it takes.",
             "enum": [
-              "claude"
+              "claude",
+              "openai"
             ]
           }
         },

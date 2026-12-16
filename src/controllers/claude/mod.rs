@@ -14,7 +14,10 @@ use session::Session;
 use uuid::Uuid;
 
 pub use crate::controllers::llm::{Cost, Usage};
-use crate::controllers::{json::JsonTools, llm};
+use crate::controllers::{
+    json::{JsonTools, UsesJsonTools},
+    llm,
+};
 use crate::core::{
     controller::{
         Controller,
@@ -121,15 +124,6 @@ const fn default_keep_warm_max_idle_secs() -> NonZeroU64 {
 }
 
 impl ClaudeController {
-    /// The controller, able to use `tools`.
-    pub fn with_tools(
-        mut self,
-        tools: JsonTools,
-    ) -> Self {
-        self.tools = tools;
-        self
-    }
-
     /// The settings of the warmer that keeps a
     /// conversation's cache warm, sent with `api_key`.
     fn warm_settings(
@@ -158,6 +152,16 @@ impl ClaudeController {
 /// received.
 pub type Conversation = llm::Conversation<Value>;
 
+impl UsesJsonTools for ClaudeController {
+    fn with_tools(
+        mut self,
+        tools: JsonTools,
+    ) -> Self {
+        self.tools = tools;
+        self
+    }
+}
+
 impl Controller for ClaudeController {
     type Memory = Conversation;
     type Metadata = Cost;
@@ -175,13 +179,7 @@ impl Controller for ClaudeController {
         (Reasoned<DecisionType>, Cost),
         ControllerError,
     > {
-        let api_key = std::env::var(&self.api_key_env)
-            .map_err(|_| {
-                ControllerError::Unavailable(format!(
-                    "{} is not set.",
-                    self.api_key_env
-                ))
-            })?;
+        let api_key = llm::api_key(&self.api_key_env)?;
         // Task names repeat (every run has a "plan", say),
         // and `Task` has no id of its own. The conversation
         // id, a fresh UUID per conversation, is what keeps

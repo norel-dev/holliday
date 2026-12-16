@@ -5,3 +5,4 @@
 pub mod claude;
 pub mod json;
 pub mod llm;
+pub mod openai;

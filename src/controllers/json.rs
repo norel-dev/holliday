@@ -11,7 +11,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::{
-    core::tool::{Tool, ToolValue},
+    core::{
+        controller::Controller,
+        tool::{Tool, ToolValue},
+    },
     serial::{ToolData, ToolDecoder, ToolEncoder},
 };
 
@@ -106,6 +109,15 @@ fn encode<D: Serialize + 'static>(
 /// The JSON views of the tools a controller can use, by the
 /// names they are registered under.
 pub type JsonTools = HashMap<String, Arc<dyn JsonTool>>;
+
+/// A controller that uses the tools that have a JSON view.
+pub trait UsesJsonTools: Controller + Sized {
+    /// The controller, able to use `tools`.
+    fn with_tools(
+        self,
+        tools: JsonTools,
+    ) -> Self;
+}
 
 fn view<'a>(
     tools: &'a JsonTools,

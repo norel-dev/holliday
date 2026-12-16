@@ -11,7 +11,11 @@ use super::{
     views::{BuiltTool, BuiltTools},
 };
 use crate::{
-    controllers::claude::ClaudeController,
+    controllers::{
+        claude::ClaudeController,
+        json::UsesJsonTools,
+        openai::OpenAiController,
+    },
     core::{
         controller::{Controller, JsonController},
         tool::Tool,
@@ -86,7 +90,10 @@ pub(super) const REMOVED_TOOL_KINDS: &[(&str, &str)] =
 /// Every kind of controller a config can define, by its
 /// `Controller::KIND`.
 pub fn controller_kinds() -> Kinds<ControllerKind> {
-    HashMap::from([claude()])
+    HashMap::from([
+        json_tools_controller::<ClaudeController>(),
+        json_tools_controller::<OpenAiController>(),
+    ])
 }
 
 /// The schema of the settings of the tool `T`, with what
@@ -176,16 +183,19 @@ pub fn controller<
     (T::KIND, kind)
 }
 
-/// The mapping entry for Claude, which uses the tools that
-/// have a JSON view.
-fn claude() -> (&'static str, ControllerKind) {
+/// As [`controller`], for a controller that uses the tools
+/// that have a JSON view.
+fn json_tools_controller<
+    T: UsesJsonTools + DeserializeOwned + JsonSchema + 'static,
+>() -> (&'static str, ControllerKind) {
     let kind = ControllerKind {
         construct: |settings, tools| {
-            let claude: ClaudeController =
-                settings.try_into()?;
-            Ok(Box::new(claude.with_tools(tools.json())))
+            let controller: T = settings.try_into()?;
+            Ok(Box::new(
+                controller.with_tools(tools.json()),
+            ))
         },
-        schema:    ClaudeController::json_schema,
+        schema:    T::json_schema,
     };
-    (ClaudeController::KIND, kind)
+    (T::KIND, kind)
 }
