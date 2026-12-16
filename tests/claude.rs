@@ -4,11 +4,12 @@
 mod common;
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::HashSet,
     sync::{Arc, Mutex},
 };
 
 use common::{
+    api::{Answer, ok, serve},
     decided,
     end,
     erased,
@@ -22,7 +23,10 @@ use common::{
     with_controllers,
 };
 use holliday::{
-    controllers::claude::{ClaudeController, Conversation},
+    controllers::{
+        claude::{ClaudeController, Conversation},
+        json::UsesJsonTools,
+    },
     core::{
         action::ContinueActionTypeKind,
         controller::{
@@ -38,10 +42,6 @@ use holliday::{
     tools::shell::ShellTool,
 };
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-};
 
 fn tool_use(
     id: &str,
@@ -54,100 +54,6 @@ fn tool_use(
 // ---------------------------------------------------------------------------
 // The controller, against a stand-in for the API
 // ---------------------------------------------------------------------------
-
-/// What the stand-in answers one request with.
-struct Answer {
-    status:  u16,
-    /// Further header lines, each ended by `\r\n`.
-    headers: &'static str,
-    body:    Value,
-}
-
-fn ok(body: Value) -> Answer {
-    Answer {
-        status: 200,
-        headers: "",
-        body,
-    }
-}
-
-/// Stands in for the API: answers each request with the
-/// next of `answers`, and keeps the bodies of the requests
-/// it got.
-async fn serve(
-    answers: Vec<Answer>
-) -> (String, Arc<Mutex<Vec<Value>>>) {
-    let listener =
-        TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!(
-        "http://{}",
-        listener.local_addr().unwrap()
-    );
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let received = requests.clone();
-    let mut answers = VecDeque::from(answers);
-
-    tokio::spawn(async move {
-        while let Ok((mut stream, _)) =
-            listener.accept().await
-        {
-            let mut request = Vec::new();
-            let body = loop {
-                let mut chunk = [0; 4096];
-                let read =
-                    stream.read(&mut chunk).await.unwrap();
-                request.extend_from_slice(&chunk[..read]);
-                let Some(end) =
-                    request.windows(4).position(|window| {
-                        window == b"\r\n\r\n"
-                    })
-                else {
-                    continue;
-                };
-                let head = String::from_utf8_lossy(
-                    &request[..end],
-                )
-                .to_lowercase();
-                let length: usize = head
-                    .lines()
-                    .find_map(|line| {
-                        line.strip_prefix("content-length:")
-                    })
-                    .map(|length| {
-                        length.trim().parse().unwrap()
-                    })
-                    .unwrap_or(0);
-                if request.len() >= end + 4 + length {
-                    break serde_json::from_slice(
-                        &request[end + 4..end + 4 + length],
-                    )
-                    .unwrap();
-                }
-            };
-            received.lock().unwrap().push(body);
-
-            let Answer {
-                status,
-                headers,
-                body,
-            } = answers.pop_front().unwrap_or_else(|| Answer {
-                status: 500,
-                headers: "",
-                body: json!({ "error": "the stand-in has no answer left" }),
-            });
-            let body = body.to_string();
-            let response = format!(
-                "HTTP/1.1 {status} Status\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n{body}",
-                body.len()
-            );
-            stream
-                .write_all(response.as_bytes())
-                .await
-                .unwrap();
-        }
-    });
-    (base_url, requests)
-}
 
 fn reply(content: Value) -> Value {
     json!({

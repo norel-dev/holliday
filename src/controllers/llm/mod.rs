@@ -114,6 +114,26 @@ pub struct ToolCall {
     pub input: Value,
 }
 
+impl ToolCall {
+    /// A call whose arguments the provider gives as the
+    /// text the model wrote.
+    pub fn from_text(
+        id: String,
+        name: String,
+        arguments: &str,
+    ) -> Self {
+        let input = serde_json::from_str(arguments)
+            .unwrap_or_else(|_| {
+                Value::String(arguments.to_string())
+            });
+        ToolCall {
+            id,
+            name,
+            input,
+        }
+    }
+}
+
 /// The tokens a reply was billed for. No token is counted
 /// in more than one field.
 #[derive(
@@ -153,6 +173,17 @@ pub struct Cost {
     /// conversation since the last decision, which another
     /// model than `model` may have been billed for.
     pub usage: Usage,
+}
+
+/// The API key in the environment variable `name`.
+pub fn api_key(
+    name: &str
+) -> Result<String, ControllerError> {
+    std::env::var(name).map_err(|_| {
+        ControllerError::Unavailable(format!(
+            "{name} is not set."
+        ))
+    })
 }
 
 /// Asks `llm` for one decision on `task`: tells it what
