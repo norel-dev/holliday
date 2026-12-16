@@ -43,11 +43,10 @@ pub struct Conversation<M> {
     /// which are owed results once the runner has recorded
     /// the decision it made.
     pub(super) calls:    Vec<String>,
-    /// The calls of the model's last reply with the
-    /// actions the runner recorded them as, which are
-    /// answered when the model is next told where the task
-    /// stands: with how each action ended, if it is done
-    /// by then.
+    /// The calls of the model's last reply with what the
+    /// runner recorded them as, which are answered when
+    /// the model is next told where the task stands: with
+    /// how each action ended, if it is done by then.
     owed:                Vec<translate::Owed>,
     /// The ids of the decisions the model made, which are
     /// no news to it.

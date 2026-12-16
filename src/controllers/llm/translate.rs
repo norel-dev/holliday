@@ -701,12 +701,11 @@ fn tool_result(
 pub struct Decided {
     pub decision: Reasoned<DecisionType>,
     /// The ids of the model's calls, one for each action
-    /// of the decision and in the same order. Each is owed
-    /// a result naming the action it started, which can
-    /// only be given once the runner has recorded the
-    /// decision and given its actions ids (see [`owed`]
-    /// and [`results`]). Empty for a decision that ends
-    /// the task.
+    /// of the decision and in the same order: for a
+    /// decision that ends, the one call that does. Each is
+    /// owed a result, which can only be given once the
+    /// runner has recorded the decision and given its
+    /// actions ids (see [`owed`] and [`results`]).
     pub calls:    Vec<String>,
 }
 
@@ -1077,6 +1076,8 @@ pub fn decision(
         }
     };
 
+    let calls =
+        calls.iter().map(|call| call.id.clone()).collect();
     let mut actions = Vec::new();
     for (asked, reasoning) in asked {
         let data = match asked {
@@ -1089,7 +1090,7 @@ pub fn decision(
                     decision: decided(DecisionType::End {
                         action,
                     }),
-                    calls:    Vec::new(),
+                    calls,
                 });
             }
             Asked::Continue(action) => *action,
@@ -1115,8 +1116,6 @@ pub fn decision(
             reasoning,
         });
     }
-    let calls =
-        calls.iter().map(|call| call.id.clone()).collect();
     Ok(Decided {
         decision: decided(DecisionType::Continue {
             sequential,
@@ -1127,39 +1126,64 @@ pub fn decision(
 }
 
 /// A call of the model's that is owed a result: the id of
-/// the call, and the action the runner recorded it as.
+/// the call, and what the runner recorded it as.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Owed {
-    call:   String,
-    action: Uuid,
-    kind:   ContinueActionTypeKind,
+    call:     String,
+    recorded: RecordedCall,
+}
+
+/// What the runner recorded a call of the model's as.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum RecordedCall {
+    /// An action it started.
+    Action {
+        id:   Uuid,
+        kind: ContinueActionTypeKind,
+    },
+    /// The end of the controller's part, or, for one on
+    /// call, only of its answer to an invocation.
+    End(EndActionType),
 }
 
 /// What the model's `calls` are owed, once the runner has
 /// recorded the decision they made as `decision`: each the
-/// action it started. Empty for a decision that ends the
-/// task.
+/// action it started, or the ending it decided on. An
+/// ending is owed a result too, as a controller on call
+/// that ended its answer may be invoked again, in the same
+/// conversation.
 pub fn owed(
     calls: &[String],
     decision: &Identified<RecordedDecisionType>,
 ) -> Vec<Owed> {
-    let DecisionType::Continue {
-        actions,
-        ..
-    } = &decision.data
-    else {
-        return Vec::new();
+    let recorded: Vec<RecordedCall> = match &decision.data {
+        DecisionType::Continue {
+            actions,
+            ..
+        } => {
+            actions
+                .iter()
+                .map(|action| {
+                    RecordedCall::Action {
+                        id:   action.id,
+                        kind: ContinueActionTypeKind::from(
+                            &action.data,
+                        ),
+                    }
+                })
+                .collect()
+        }
+        DecisionType::End {
+            action,
+        } => vec![RecordedCall::End(action.data.clone())],
     };
     calls
         .iter()
-        .zip(actions)
-        .map(|(call, action)| {
+        .zip(recorded)
+        .map(|(call, recorded)| {
             Owed {
-                call:   call.clone(),
-                action: action.id,
-                kind:   ContinueActionTypeKind::from(
-                    &action.data,
-                ),
+                call: call.clone(),
+                recorded,
             }
         })
         .collect()
@@ -1169,8 +1193,11 @@ pub fn owed(
 /// to be told of `entries`. A call whose action is done
 /// among them is answered with how it ended; one whose
 /// action is not is answered with the id of the action,
-/// which the outcomes the model is told of later name. Also
-/// gives the actions that were answered with how they
+/// which the outcomes the model is told of later name. One
+/// that ended the model's answer to an invocation is
+/// answered with that it did, as the model is only told
+/// anything after it when it is invoked again. Also gives
+/// the actions that were answered with how they
 /// ended: their outcomes are no news. Results are written
 /// through `log`.
 pub fn results(
@@ -1193,7 +1220,21 @@ pub fn results(
     let mut answered = HashSet::new();
     let results = owed
         .iter()
-        .map(|Owed { call, action, kind }| {
+        .map(|Owed { call, recorded }| {
+            let (action, kind) = match recorded {
+                RecordedCall::Action { id, kind } => (id, kind),
+                RecordedCall::End(end) => {
+                    let ended = match end {
+                        EndActionType::Complete => "Your report was given as the answer to the invocation.",
+                        EndActionType::Reject => "The invocation was refused, with your report as the reason.",
+                    };
+                    return tool_result(
+                        call,
+                        format!("{ended} The task went on, and you are now invoked again."),
+                        false,
+                    );
+                }
+            };
             let Some(conclusion) = ended.get(action) else {
                 let started = match kind {
                     ContinueActionTypeKind::Message => "Sent",
