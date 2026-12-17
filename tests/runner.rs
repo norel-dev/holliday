@@ -183,26 +183,6 @@ async fn the_runner_gives_every_decision_and_action_an_id_of_its_own()
     assert_one_conclusion_each(&log);
 }
 
-#[derive(Default, serde::Deserialize)]
-struct Unwritable {
-    #[serde(default)]
-    told: bool,
-}
-
-impl serde::Serialize for Unwritable {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match self.told {
-            true => {
-                Err(serde::ser::Error::custom("unwritable"))
-            }
-            false => serializer.serialize_unit(),
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // What becomes of actions
 // ---------------------------------------------------------------------------

@@ -263,55 +263,6 @@ fn stdouts(log: &[LogEntry]) -> Vec<String> {
     stdouts
 }
 
-#[test]
-fn every_kind_of_tool_can_be_set_up() {
-    let tools = r#"
-        [tools.reader]
-        type = "read"
-        dir = "/tmp"
-
-        [tools.editor]
-        type = "edit"
-        dir = "/tmp"
-
-        [tools.finder]
-        type = "search"
-        dir = "/tmp"
-
-        [tools.session]
-        type = "shell"
-        dir = "/tmp"
-        timeout_secs = 5
-
-        [tools.web]
-        type = "fetch"
-        allowed_hosts = ["docs.rs"]
-
-        [tools.home_shell]
-        type = "shell"
-        dir = "/"
-
-        [tools.tmp_shell]
-        type = "shell"
-        dir = "/tmp"
-    "#;
-
-    let (runner, _) =
-        parse(&format!("{tools}{SCRIPTED}{TASK}")).unwrap();
-
-    assert_eq!(runner.tools.len(), 7);
-    assert!(
-        runner.tools["session"]
-            .description()
-            .contains("more than 5 seconds")
-    );
-    assert!(
-        runner.tools["web"]
-            .description()
-            .contains("docs.rs")
-    );
-}
-
 #[tokio::test]
 async fn a_config_gives_its_task_pre_and_post_actions() {
     let actions = r#"

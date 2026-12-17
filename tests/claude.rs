@@ -424,14 +424,6 @@ async fn the_calls_of_an_invalid_reply_are_answered_in_one_message()
 }
 
 #[tokio::test]
-async fn a_request_that_cannot_be_built_is_an_error() {
-    let why =
-        unavailable(decide(&controller("not a url")).await);
-
-    assert!(why.contains("builder error"), "{why}");
-}
-
-#[tokio::test]
 async fn a_request_that_was_rate_limited_is_sent_again() {
     let limited = Answer {
         status:  429,

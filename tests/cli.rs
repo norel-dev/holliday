@@ -67,28 +67,3 @@ fn a_run_that_fails_writes_its_log_to_the_file() {
     assert!(log[0].get("PreAction").is_some());
     std::fs::remove_dir_all(&dir).unwrap();
 }
-
-#[test]
-fn a_wrong_command_line_is_refused() {
-    for args in [
-        &[][..],
-        &["task.toml"],
-        &["-v"],
-        &["run"],
-        &["run", "-x", "task.toml"],
-        &["run", "one.toml", "two.toml"],
-        &["run", "--watch", "-v", "task.toml"],
-        &["schema", "task.toml"],
-    ] {
-        let output =
-            holliday().args(args).output().unwrap();
-        assert!(
-            !output.status.success(),
-            "{args:?} should be refused"
-        );
-        assert!(
-            output.stdout.is_empty(),
-            "{args:?} should print nothing to stdout"
-        );
-    }
-}

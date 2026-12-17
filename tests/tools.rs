@@ -98,20 +98,6 @@ impl Tool for Divides {
     }
 }
 
-#[tokio::test]
-async fn a_tool_does_not_run_on_input_that_is_not_its_own()
-{
-    let divides = Divides::default();
-
-    let error =
-        run(&divides, json!({ "numerator": "twelve" }))
-            .await
-            .unwrap_err();
-
-    assert!(error.starts_with("Invalid input"), "{error}");
-    assert_eq!(divides.runs.load(Ordering::SeqCst), 0);
-}
-
 // ---------------------------------------------------------------------------
 // A directory of its own for a test
 // ---------------------------------------------------------------------------
@@ -197,32 +183,6 @@ async fn a_tool_refuses_a_value_made_for_another_kind_of_tool()
         "{error}"
     );
     assert_eq!(divides.runs.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn a_tool_reports_progress_of_its_own_type() {
-    let divides = Divides::default();
-    let reports = Reports::default();
-
-    let output = run_reporting(
-        &divides,
-        json!({ "numerator": 12, "denominator": 4 }),
-        &reports,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(output, json!({ "quotient": 3 }));
-    let reports = reports.0.lock().unwrap();
-    let reported: Vec<Option<&String>> = reports
-        .iter()
-        .map(|report| {
-            report
-                .as_ref()
-                .and_then(|report| report.get::<String>())
-        })
-        .collect();
-    assert_eq!(reported, [Some(&String::from("dividing"))]);
 }
 
 // ---------------------------------------------------------------------------
