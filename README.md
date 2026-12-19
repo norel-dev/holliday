@@ -1,6 +1,7 @@
 # Holliday
 
 ![Holliday](./assets/HollidayGloat.png)
+
 Wrangle your controllers
 
 
@@ -19,15 +20,43 @@ A controller is any entity that can respond with actions to a situation. Practic
 a script, or LLM's. Holliday provides the controllers working on a task with the execution environment and 
 interaction framework while controllers make decisions.
 
-#### Whats the difference between claude code or codex?
-Claude code, codex, open code and similar tools provide a generic, all purpose, user facing experience for a developer
+##### Supported Controllers:
+###### Anthropic API (Claude)
+```toml
+[controllers.my_anthropic_controller]
+type = "claude"
+model = "claude-opus-5-5"
+api_key_env = "ANTHROPIC_API_KEY"
+effort = "medium"
+max_tokens = 32000
+```
+
+###### OpenAI API Compatible Callers
+```toml
+[controllers.my_openai_api_controller]
+type = "openai"
+model = "..."
+api_key_env = "OPENAI_API_KEY"
+base_url = "https://api.openai.com/v1"
+
+# Allows sending additional fields to the api,
+# because some openai compatible apis allow such
+# as llamacpp
+[controllers.my_openai_api_controller.request]
+max_output_tokens = 32000
+reasoning = { effort = "medium" }
+```
+
+#### Whats the difference between holliday and claude code or codex?
+Claude code, codex, open code and similar tools provide a generic, all purpose, "out of the box" user facing experience for a developer
 to run arbitrary actions without structure. While great for a wide range of tasks, they cannot be used as basis
-for "agentic" systems. In short, these tools serve a different purpose.
+for "agentic" systems due to the lack of reproducability and enforcing that is possible. 
+In short, these tools serve a different purpose, and it is encouraged to use both.
 
 #### DAG Functionality?
 Currently, I believe DAG/structured multi step workflows should be a seperate layer, where an actual DAG engine orchestrates
 multiple runs of holliday. It is advised to use an engine like Apache Airflow or Argo Workflows, and share data through steps with
-any design choice fits your need.
+any design choice that fits your need, and use the templating features these engines provide in order to reuse configuration.
 
 ## Running
 Run holliday by providing it with a configuration file:
