@@ -12,15 +12,34 @@ pub const RETRY_DELAYS: [Duration; 2] =
     [Duration::from_secs(2), Duration::from_secs(8)];
 
 /// Sends `request`, returning the response read out of JSON
-/// or why there is none. A request that was rate limited,
+/// or why there is none. It is sent again as [`deliver`]
+/// says.
+pub async fn send<T: DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    retry_delays: &[Duration],
+) -> Result<T, String> {
+    deliver(request, retry_delays)
+        .await?
+        .json()
+        .await
+        .map_err(|error| {
+            format!(
+                "Unreadable response: {}",
+                describe(&error)
+            )
+        })
+}
+
+/// Sends `request`, returning the response if it succeeded,
+/// or why it did not. A request that was rate limited,
 /// or that failed through no fault of its own, is sent
 /// again after each of `retry_delays` before giving up. One
 /// that cannot be copied, such as one with a streamed body,
 /// is sent only once.
-pub async fn send<T: DeserializeOwned>(
+pub async fn deliver(
     mut request: reqwest::RequestBuilder,
     retry_delays: &[Duration],
-) -> Result<T, String> {
+) -> Result<reqwest::Response, String> {
     let mut delays = retry_delays.iter().copied();
     loop {
         let again = request.try_clone();
@@ -31,14 +50,7 @@ pub async fn send<T: DeserializeOwned>(
             Ok(response)
                 if response.status().is_success() =>
             {
-                return response.json().await.map_err(
-                    |error| {
-                        format!(
-                            "Unreadable response: {}",
-                            describe(&error)
-                        )
-                    },
-                );
+                return Ok(response);
             }
             Ok(response) => {
                 let status = response.status();

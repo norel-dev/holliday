@@ -60,6 +60,18 @@ pub struct Runner {
 /// not call back into the runner. One that has work to do
 /// hands the entry on, as to a channel.
 pub trait Observer: Send + Sync {
+    /// The task `name` started, and its entries are logged
+    /// under the key `task`. `action` is the action that
+    /// started it, `None` for the task that was run. It is
+    /// told before any entry of the task is logged.
+    fn task_started(
+        &self,
+        _task: Uuid,
+        _name: &str,
+        _action: Option<Uuid>,
+    ) {
+    }
+
     /// `entry` was logged on the task `task`: the key the
     /// `task` span of that task has in its `key` field
     /// (see [`TASK_SPAN`]).
@@ -68,6 +80,33 @@ pub trait Observer: Send + Sync {
         task: Uuid,
         entry: &LogEntry,
     );
+}
+
+/// Several observers as one: each is told of everything, in
+/// order.
+pub struct Observers(pub Vec<Arc<dyn Observer>>);
+
+impl Observer for Observers {
+    fn task_started(
+        &self,
+        task: Uuid,
+        name: &str,
+        action: Option<Uuid>,
+    ) {
+        for observer in &self.0 {
+            observer.task_started(task, name, action);
+        }
+    }
+
+    fn logged(
+        &self,
+        task: Uuid,
+        entry: &LogEntry,
+    ) {
+        for observer in &self.0 {
+            observer.logged(task, entry);
+        }
+    }
 }
 
 pub type Run = Pin<
@@ -113,7 +152,20 @@ impl Runner {
     ) -> Run {
         let key = Uuid::new_v4();
         let span = tracing::info_span!(target: TRACE_TARGET, TASK_SPAN, name = %task.name, key = %key);
+        self.tell_started(key, &task.name, None);
         self.run_until(task, None, span, key)
+    }
+
+    /// Tells the observer that a task started.
+    fn tell_started(
+        &self,
+        key: Uuid,
+        name: &str,
+        action: Option<Uuid>,
+    ) {
+        if let Some(observer) = &self.observer {
+            observer.task_started(key, name, action);
+        }
     }
 
     /// Runs the task as `run` does, but for `stop`: once it
@@ -188,7 +240,10 @@ impl Runner {
         // this ending.
         let ending = match &ended {
             Ok(())
-                if rejected(&running.log_since(start)) =>
+                if running
+                    .log_since(start)
+                    .iter()
+                    .any(LogEntry::rejects) =>
             {
                 Ending::Rejected
             }
@@ -845,6 +900,7 @@ impl Runner {
                 };
                 let key = Uuid::new_v4();
                 let span = tracing::info_span!(target: TRACE_TARGET, parent: running.span(), TASK_SPAN, name = %name, action = %id, key = %key);
+                self.tell_started(key, &name, Some(id));
                 match self
                     .run_until(subtask, stop, span, key)
                     .await
@@ -1170,30 +1226,6 @@ async fn asked_to_stop(
         Some(by) => by,
         None => std::future::pending().await,
     }
-}
-
-/// Whether a standing controller ended the task by
-/// rejecting it in `entries`. An invoked controller that
-/// rejects only fails its invocation.
-fn rejected(entries: &[LogEntry]) -> bool {
-    entries.iter().any(|entry| {
-        matches!(
-            entry,
-            LogEntry::Decision(Decision {
-                decision_type: Identified {
-                    data: DecisionType::End {
-                        action: Identified {
-                            data: EndActionType::Reject,
-                            ..
-                        },
-                    },
-                    ..
-                },
-                invocation: None,
-                ..
-            })
-        )
-    })
 }
 
 /// Gives the decision and each of its actions a fresh id.

@@ -76,6 +76,95 @@ Other commands:
 
 Run `holliday --help` or `holliday <command> --help` for every option.
 
+### The run log
+Holliday can record a run as rows of a table, so that runs can be queried and compared in a database:
+
+```sh
+holliday run task.toml --csv run.csv
+holliday run task.toml --webhook https://example.com/holliday
+```
+
+Both can be given at once, and both write the same rows as the run goes. An action has a `running` row as it starts,
+and another row as it ends, which repeats the first and says how it went (a `complete` or `reject` has only the latter).
+The run is itself an action, whose `action_id` is the `run_id`: once it has a row that is not `running`, the run is over.
+A run that is killed or interrupted stays `running`.
+
+The rows fit this table (MySQL):
+
+```sql
+CREATE TABLE holliday_run_log (
+  run_id           CHAR(36)     NOT NULL,
+  action_id        CHAR(36)     NOT NULL,
+  parent_action_id CHAR(36)     NULL,      -- the task action this ran inside; NULL only for the run itself
+  decision_id      CHAR(36)     NULL,      -- NULL for the run, and for pre and post actions
+
+  run_name         VARCHAR(255) NOT NULL,  -- the name of the task that was run
+  task_name        VARCHAR(255) NOT NULL,
+  controller       VARCHAR(255) NULL,
+
+  action_type      VARCHAR(16)  NOT NULL,  -- tool, task, message, invoke, wait, cancel, complete, reject
+  tool             VARCHAR(255) NULL,
+  reasoning        MEDIUMTEXT   NULL,
+  input            JSON         NULL,
+
+  status           VARCHAR(16)  NOT NULL,  -- running, finished, failed, cancelled, rejected (tasks only)
+  output           JSON         NULL,
+  error            MEDIUMTEXT   NULL,
+
+  started_at       DATETIME(6)  NOT NULL,  -- UTC
+  ended_at         DATETIME(6)  NULL,      -- UTC; NULL while running
+  metadata         JSON         NULL,      -- the model and tokens of the decision, the same for each of its actions
+
+  PRIMARY KEY (run_id, action_id, status),
+  KEY idx_started (started_at)
+) DEFAULT CHARSET = utf8mb4;
+```
+
+#### CSV
+The file follows RFC 4180, with every value quoted. Only a null is not: it is a bare `NULL`. To load it:
+
+```sql
+LOAD DATA LOCAL INFILE 'run.csv' IGNORE INTO TABLE holliday_run_log
+CHARACTER SET utf8mb4
+FIELDS TERMINATED BY ',' ENCLOSED BY '"' ESCAPED BY ''
+LINES TERMINATED BY '\r\n'
+IGNORE 1 LINES;
+```
+
+#### Webhook
+Each row is sent as JSON, in a `POST` request of its own. If `HOLLIDAY_WEBHOOK_TOKEN` is set, it is sent as a bearer token.
+A webhook that fails does not fail the run: each row is tried three times, and how many were not sent is told on stderr.
+
+```json
+{
+  "run_id": "7c9e6a52-3f0b-4d1e-9a57-2b8f4c6d1e03",
+  "action_id": "e2b41f7d-85c3-4a96-b0de-91f6a7c35d28",
+  "parent_action_id": "7c9e6a52-3f0b-4d1e-9a57-2b8f4c6d1e03",
+  "decision_id": "a90c3e15-7b4d-4f82-96e1-0c5d8f2b7a39",
+  "run_name": "add-feature",
+  "task_name": "add-feature",
+  "controller": "junior",
+  "action_type": "tool",
+  "tool": "shell",
+  "reasoning": "Check that the tests pass.",
+  "input": { "command": "cargo test", "timeout_secs": 300, "fail_on_nonzero_exit": false },
+  "status": "finished",
+  "output": { "exit_code": 0, "output": "test result: ok.", "truncated": false, "session_ended": false },
+  "error": null,
+  "started_at": "2026-12-19 14:03:22.418093",
+  "ended_at": "2026-12-19 14:03:41.907551",
+  "metadata": {
+    "model": "claude-sonnet-5-5",
+    "usage": {
+      "input_tokens": 412,
+      "output_tokens": 286,
+      "cache_creation_input_tokens": 1530,
+      "cache_read_input_tokens": 28744
+    }
+  }
+}
+```
+
 ### Viewing a live run
 You can watch the task being worked on live by adding `--watch` (`holliday run --watch task.toml`). This will display
 an interface where you can follow along and watch the controllers work on the task.

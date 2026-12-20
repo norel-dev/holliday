@@ -12,7 +12,9 @@
 //! Nothing here knows a tool's types.
 
 pub mod action;
+pub mod csv;
 pub mod log;
+pub mod rows;
 
 use crate::core::tool::ToolValue;
 
