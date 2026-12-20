@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::{
-    action::{ContinueActionType, Ending},
+    action::{ContinueActionType, EndActionType, Ending},
     decision::{Decision, DecisionType, Identified},
     outcome::Outcome,
 };
@@ -78,6 +78,28 @@ impl LogEntry {
             LogEntry::Decision(Decision {
                 decision_type: Identified {
                     data: DecisionType::End { .. },
+                    ..
+                },
+                invocation: None,
+                ..
+            })
+        )
+    }
+
+    /// Whether this is a decision by which a standing
+    /// controller rejected the task. An invoked controller
+    /// that rejects only fails its invocation.
+    pub fn rejects(&self) -> bool {
+        matches!(
+            self,
+            LogEntry::Decision(Decision {
+                decision_type: Identified {
+                    data: DecisionType::End {
+                        action: Identified {
+                            data: EndActionType::Reject,
+                            ..
+                        },
+                    },
                     ..
                 },
                 invocation: None,

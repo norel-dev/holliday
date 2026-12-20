@@ -2,7 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, dev]
+    # "edited" covers a PR whose base is changed to main after it was opened
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
@@ -18,6 +20,22 @@ env:
   RUSTFMT_TOOLCHAIN: nightly-2026-11-26
 
 jobs:
+  # Everything goes to dev first: only dev itself may be merged into main
+  source:
+    name: PR comes from dev
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: |
+          if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ] || [ "$HEAD_BRANCH" != dev ]; then
+            echo "::error::Only dev can be merged into main. Open this PR against dev instead."
+            exit 1
+          fi
+
   fmt:
     name: Formatting
     runs-on: ubuntu-latest
@@ -78,13 +96,13 @@ jobs:
 
   checks:
     if: always()
-    needs: [fmt, clippy, test, image]
+    needs: [source, fmt, clippy, test, image]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every job passed
         env:
-          # `image` is skipped on main
+          # Skipped is fine: `source` and `image` do not run for everything
           FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: test "$FAILED" = false
 

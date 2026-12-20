@@ -5,6 +5,7 @@ pub mod commands;
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
+use reqwest::Url;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -61,4 +62,17 @@ pub struct RunArgs {
     /// ends.
     #[arg(long, value_name = "PATH")]
     pub log_file: Option<PathBuf>,
+
+    /// Write the run log to this file as CSV as the run
+    /// goes: a row for each action as it starts, and
+    /// another as it ends.
+    #[arg(long, value_name = "PATH")]
+    pub csv: Option<PathBuf>,
+
+    /// Send the rows of the run log to this URL as the run
+    /// goes, each as JSON in a POST request of its own.
+    /// HOLLIDAY_WEBHOOK_TOKEN, if set, is sent as a bearer
+    /// token.
+    #[arg(long, value_name = "URL")]
+    pub webhook: Option<Url>,
 }

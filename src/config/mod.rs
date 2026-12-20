@@ -231,6 +231,8 @@ pub struct Loaded {
     pub runner: Runner,
     pub task:   Task,
     pub tools:  BuiltTools,
+    /// The config as it was written.
+    pub text:   String,
 }
 
 /// Reads the config file at `path` into a runner and the
@@ -316,6 +318,7 @@ pub fn parse(
         runner,
         task,
         tools: built,
+        text: text.to_string(),
     })
 }
 
