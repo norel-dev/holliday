@@ -284,9 +284,7 @@ impl<E: ToolEncoder<Value>> LogEncoder<E> {
         &self,
         entry: &LogEntry,
     ) -> Result<EntryForm, String> {
-        let action = |action: &ContinueActionType| {
-            ActionForm::encode(action, &self.tools)
-        };
+        let action = |action| self.action(action);
         Ok(match entry {
             LogEntry::Decision(Decision {
                 controller,
@@ -364,6 +362,13 @@ impl<E: ToolEncoder<Value>> LogEncoder<E> {
                 }
             }
         })
+    }
+
+    pub fn action(
+        &self,
+        action: &ContinueActionType,
+    ) -> Result<ActionForm<Value>, String> {
+        ActionForm::encode(action, &self.tools)
     }
 
     fn outcome(
