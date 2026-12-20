@@ -215,7 +215,7 @@ fn construct<K, T>(
                 return Err(ConfigError::Invalid {
                     section,
                     name,
-                    error,
+                    error: Box::new(error),
                 });
             }
         };
@@ -344,7 +344,7 @@ pub enum ConfigError {
     Invalid {
         section: &'static str,
         name:    String,
-        error:   toml::de::Error,
+        error:   Box<toml::de::Error>,
     },
     /// The task's log, or the input of a tool one of its
     /// pre or post actions runs, could not be read by the
@@ -360,11 +360,11 @@ impl std::error::Error for ConfigError {
     ) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             ConfigError::Read(error) => Some(error),
-            ConfigError::Parse(error)
-            | ConfigError::Invalid {
+            ConfigError::Parse(error) => Some(error),
+            ConfigError::Invalid {
                 error,
                 ..
-            } => Some(error),
+            } => Some(error.as_ref()),
             ConfigError::InvalidTask(invalid) => {
                 Some(invalid)
             }

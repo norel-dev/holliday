@@ -174,7 +174,7 @@ impl Halt {
             // The subtask is gone if it ended in the
             // meantime, which is as well.
             Halt::Ask(stop, by) => {
-                drop(stop.send(Some(by)))
+                let _ = stop.send(Some(by));
             }
         }
     }

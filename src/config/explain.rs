@@ -155,14 +155,13 @@ impl<'a> Schemas<'a> {
         // type, but by its shape.
         for variant in variants(schema) {
             let resolved = self.resolve(variant);
-            if self.label(resolved).is_none() {
-                if let Some(child) = properties(resolved)
+            if self.label(resolved).is_none()
+                && let Some(child) = properties(resolved)
                     .and_then(|properties| {
                         properties.get(key)
                     })
-                {
-                    return Some(child);
-                }
+            {
+                return Some(child);
             }
         }
         match schema.get("additionalProperties") {
