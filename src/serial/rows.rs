@@ -7,7 +7,7 @@
 //! the same columns, so that all of them can end up in one
 //! table.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, io::Write};
 
 use chrono::{DateTime, Utc};
 use serde::{Serialize, Serializer};
@@ -107,7 +107,7 @@ fn write_optional_time<S: Serializer>(
 
 impl Row {
     /// The names of the columns, in the order
-    /// [`Row::csv`] has them.
+    /// [`Row::values`] has them.
     pub const COLUMNS: [&'static str; 17] = [
         "run_id",
         "action_id",
@@ -128,15 +128,18 @@ impl Row {
         "metadata",
     ];
 
-    /// The line of CSV that names the columns.
-    pub fn csv_header() -> String {
-        csv_line(
-            Self::COLUMNS.map(|name| Some(name.into())),
-        )
+    /// A writer of CSV to `out`, as RFC 4180 has it, for
+    /// the [`COLUMNS`](Row::COLUMNS) and then the
+    /// [`values`](Row::values) of each row.
+    pub fn csv_writer<W: Write>(out: W) -> csv::Writer<W> {
+        csv::WriterBuilder::new()
+            .terminator(csv::Terminator::CRLF)
+            .from_writer(out)
     }
 
-    /// The row as a line of CSV.
-    pub fn csv(&self) -> String {
+    /// The value of each column as text, empty for one that
+    /// is null.
+    pub fn values(&self) -> [String; 17] {
         let id = |id: &Option<Uuid>| {
             id.as_ref().map(Uuid::to_string)
         };
@@ -163,7 +166,7 @@ impl Row {
             self.ended_at.as_ref().map(time),
             json(&self.metadata),
         ];
-        csv_line(values)
+        values.map(Option::unwrap_or_default)
     }
 
     /// The row of the action's end, from that of its start.
@@ -182,18 +185,6 @@ impl Row {
             ..self
         }
     }
-}
-
-/// A line of CSV, as RFC 4180 has it, with every value
-/// quoted. One that is null is left empty, without quotes,
-/// which tells it from an empty text.
-fn csv_line(values: [Option<String>; 17]) -> String {
-    let values = values.map(|value| {
-        value.map_or_else(String::new, |text| {
-            format!("\"{}\"", text.replace('"', "\"\""))
-        })
-    });
-    format!("{}\r\n", values.join(","))
 }
 
 /// A task of the run, as far as the rows of its actions go.

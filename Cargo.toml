@@ -8,6 +8,7 @@ description = "Wrangle your controllers"
 async-trait = "0.1.92"
 chrono = { version = "0.4.46", default-features = false, features = ["std", "now"] }
 clap = { version = "4.6.10", features = ["derive"] }
+csv = "1.4.0"
 globset = "0.4.21"
 html2text = "0.17.4"
 ignore = "0.4.34"

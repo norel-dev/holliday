@@ -377,12 +377,15 @@ fn json_and_csv_hold_the_same_columns() {
         at.len(),
         "2026-12-19 14:03:22.418093".len()
     );
-    // Every value is quoted, and a null is left empty.
+    let mut writer = Row::csv_writer(Vec::new());
+    writer.write_record(row.values()).unwrap();
+    let written = writer.into_inner().unwrap();
+    // A null is left empty.
     assert_eq!(
-        row.csv(),
+        String::from_utf8(written).unwrap(),
         format!(
-            "\"{id}\",\"{id}\",,,\"a, \"\"b\"\"\",\"a, \"\"b\"\"\",,\"task\",,,\
-             \"{{\"\"goal\"\":\"\"c\"\"}}\",\"running\",,,\"{at}\",,\r\n"
+            "{id},{id},,,\"a, \"\"b\"\"\",\"a, \"\"b\"\"\",,task,,,\
+             \"{{\"\"goal\"\":\"\"c\"\"}}\",running,,,{at},,\r\n"
         )
     );
 }

@@ -5,7 +5,6 @@
 
 use std::{
     fs::File,
-    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -277,8 +276,8 @@ impl Observer for Recorder {
 
 /// A CSV file of rows, under a line that names the columns.
 struct CsvFile {
-    path: PathBuf,
-    file: File,
+    path:   PathBuf,
+    writer: csv::Writer<File>,
 }
 
 impl CsvFile {
@@ -288,9 +287,9 @@ impl CsvFile {
             .map_err(|error| cannot_write(&path, error))?;
         let mut file = CsvFile {
             path,
-            file,
+            writer: Row::csv_writer(file),
         };
-        file.write(Row::csv_header())?;
+        file.write(Row::COLUMNS)?;
         Ok(file)
     }
 
@@ -301,18 +300,24 @@ impl CsvFile {
         mut rows: UnboundedReceiver<Arc<Row>>,
     ) -> Result<(), String> {
         while let Some(row) = rows.blocking_recv() {
-            self.write(row.csv())?;
+            self.write(row.values())?;
         }
         Ok(())
     }
 
+    /// Writes a line, at once, so that a run that is killed
+    /// leaves what it did until then.
     fn write(
         &mut self,
-        line: String,
+        values: [impl AsRef<[u8]>; 17],
     ) -> Result<(), String> {
-        self.file.write_all(line.as_bytes()).map_err(
-            |error| cannot_write(&self.path, error),
-        )
+        self.writer
+            .write_record(values)
+            .map_err(std::io::Error::from)
+            .and_then(|()| self.writer.flush())
+            .map_err(|error| {
+                cannot_write(&self.path, error)
+            })
     }
 }
 
