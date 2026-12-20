@@ -26,5 +26,5 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.26.1", features = ["serde", "v4"] }
 
 [dev-dependencies]
-jsonschema = { version = "0.62.0", default-features = false }
+jsonschema = { version = "0.66.1", default-features = false }
 tokio = { version = "1.54.1", features = ["net", "io-util"] }
