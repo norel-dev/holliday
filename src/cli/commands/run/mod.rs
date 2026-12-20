@@ -27,7 +27,7 @@ use tracing_subscriber::{
 
 use self::{
     log::{LogFile, report},
-    record::{Outputs, ending},
+    record::{Outputs, Recorder},
 };
 use super::trace_to_stderr;
 use crate::cli::RunArgs;
@@ -82,22 +82,21 @@ async fn try_run(
         }),
         loaded.tools.log_codecs(),
     );
-    let observer = recording
+    let recorder = recording
         .as_ref()
-        .map(|recording| recording.observer());
+        .map(|recording| recording.recorder());
 
     let ran =
-        run_task(loaded, watching, verbose > 0, observer)
+        run_task(loaded, watching, verbose > 0, recorder)
             .await;
     let recorded = match recording {
         Some(recording) => {
-            let (status, error) = match &ran {
-                Ok((ended, _)) => ending(ended),
-                Err(why) => {
-                    (Status::Failed, Some(why.clone()))
-                }
-            };
-            recording.finish(status, error).await
+            if let Err(why) = &ran {
+                recording
+                    .recorder()
+                    .end(Status::Failed, Some(why.clone()));
+            }
+            recording.finish().await
         }
         None => Ok(()),
     };
@@ -161,30 +160,37 @@ async fn run_task(
     }: Loaded,
     watching: Option<Events>,
     verbose: bool,
-    recorder: Option<Arc<dyn Observer>>,
+    recorder: Option<Arc<Recorder>>,
 ) -> Result<(Ended, BuiltTools), String> {
     let controllers = task.controllers.clone();
     let displays = tools.displays();
+    let log = task.log.entries.clone();
+    let mut observers: Vec<Arc<dyn Observer>> = Vec::new();
+    if let Some(recorder) = &recorder {
+        observers.push(recorder.clone());
+    }
+    let start = |observers| {
+        let run =
+            Arc::new(runner.observed_by(Arc::new(
+                Observers(observers),
+            )))
+            .run(task);
+        match recorder {
+            Some(recorder) => recorder.record(run),
+            None => run,
+        }
+    };
     let Some((events, observer)) = watching else {
-        let mut observers = Vec::from_iter(recorder);
         if verbose {
             observers.push(Arc::new(Tracer::new(
                 tools.log_codecs(),
-                &task.log.entries,
+                &log,
             )));
         }
-        let runner = runner
-            .observed_by(Arc::new(Observers(observers)));
-        return Ok((
-            Arc::new(runner).run(task).await,
-            tools,
-        ));
+        return Ok((start(observers).await, tools));
     };
-    let mut observers = vec![observer];
-    observers.extend(recorder);
-    let runner =
-        runner.observed_by(Arc::new(Observers(observers)));
-    let run = Arc::new(runner).run(task);
+    observers.push(observer);
+    let run = start(observers);
     match app::watch(events, controllers, displays, run)
         .await
     {

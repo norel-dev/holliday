@@ -19,7 +19,7 @@ use holliday::{
     config::LogCodecs,
     controllers::llm::http,
     core::log::LogEntry,
-    runner::{Observer, RunError},
+    runner::{Observer, Run, RunError},
     serial::rows::{Row, RowBuilder, Status},
 };
 use reqwest::Url;
@@ -42,12 +42,12 @@ const TOKEN_ENV: &str = "HOLLIDAY_WEBHOOK_TOKEN";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long rows not sent yet are waited for once the run
-/// is over.
-const LAST_ROWS_TIMEOUT: Duration = Duration::from_secs(10);
+/// is over: enough for every try of the last one.
+const LAST_ROWS_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// Where rows go. It is made before the run, so that one
-/// that cannot be written to fails before anything is
-/// spent.
+/// Where rows go. It is made before the run, so that a file
+/// that cannot be written fails before anything is spent. A
+/// webhook is only found not to work as rows are sent.
 pub(super) struct Outputs {
     csv:     Option<CsvFile>,
     webhook: Option<Webhook>,
@@ -129,21 +129,16 @@ pub(super) struct Recording {
 }
 
 impl Recording {
-    /// The observer to give the runner for it.
-    pub(super) fn observer(&self) -> Arc<dyn Observer> {
+    pub(super) fn recorder(&self) -> Arc<Recorder> {
         self.recorder.clone()
     }
 
-    /// Records the end of the run, and sees to it that
-    /// every row is written. Rows the webhook was not sent
-    /// are only told of on stderr; that the file could not
-    /// be written is an error.
-    pub(super) async fn finish(
-        self,
-        status: Status,
-        error: Option<String>,
-    ) -> Result<(), String> {
-        let count = self.recorder.end(status, error);
+    /// Sees to it that every row is written, once the
+    /// recorder was told of the run's end. Rows the webhook
+    /// was not sent are only told of on stderr; that the
+    /// file could not be written is an error.
+    pub(super) async fn finish(self) -> Result<(), String> {
+        let count = self.recorder.0.lock().unwrap().count;
         if let Some((mut sending, delivered)) = self.webhook
         {
             if tokio::time::timeout(
@@ -177,7 +172,7 @@ impl Recording {
 }
 
 /// How a run that ended so is recorded.
-pub(super) fn ending(
+fn ending(
     ended: &Result<Vec<LogEntry>, RunError>
 ) -> (Status, Option<String>) {
     match ended {
@@ -199,7 +194,7 @@ pub(super) fn ending(
 
 /// Turns what it is told of the run into rows, and hands
 /// them to the outputs, which write them on their own time.
-struct Recorder(Mutex<Recorded>);
+pub(super) struct Recorder(Mutex<Recorded>);
 
 struct Recorded {
     rows:    RowBuilder<LogCodecs>,
@@ -211,10 +206,14 @@ struct Recorded {
 }
 
 impl Recorded {
+    /// Hands on the row, unless the run has ended.
     fn write(
         &mut self,
         row: Row,
     ) {
+        if self.outputs.is_empty() {
+            return;
+        }
         self.count += 1;
         let row = Arc::new(row);
         for output in &self.outputs {
@@ -225,13 +224,27 @@ impl Recorded {
 }
 
 impl Recorder {
-    /// Writes the row of the run's end, the last one. Gives
-    /// back how many rows there were.
-    fn end(
+    /// `run`, with its end recorded as soon as it is over,
+    /// however long whoever watches it stays.
+    pub(super) fn record(
+        self: Arc<Self>,
+        run: Run,
+    ) -> Run {
+        Box::pin(async move {
+            let ended = run.await;
+            let (status, error) = ending(&ended);
+            self.end(status, error);
+            ended
+        })
+    }
+
+    /// Writes the row of the run's end, the last one. Only
+    /// the first end counts.
+    pub(super) fn end(
         &self,
         status: Status,
         error: Option<String>,
-    ) -> usize {
+    ) {
         let mut recorded = self.0.lock().unwrap();
         let row = recorded.rows.run_ended(
             Utc::now(),
@@ -240,7 +253,6 @@ impl Recorder {
         );
         recorded.write(row);
         recorded.outputs.clear();
-        recorded.count
     }
 }
 
@@ -345,6 +357,9 @@ impl Webhook {
     fn new(url: Url) -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
+            // Following one may drop the row and still
+            // succeed, so a redirect is a failure.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| {
                 format!(
