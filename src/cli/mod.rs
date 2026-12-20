@@ -73,19 +73,6 @@ pub struct RunArgs {
     /// goes, each as JSON in a POST request of its own.
     /// HOLLIDAY_WEBHOOK_TOKEN, if set, is sent as a bearer
     /// token.
-    #[arg(long, value_name = "URL", value_parser = http_url)]
+    #[arg(long, value_name = "URL")]
     pub webhook: Option<Url>,
-}
-
-fn http_url(url: &str) -> Result<Url, String> {
-    let url = Url::parse(url)
-        .map_err(|error| error.to_string())?;
-    match url.scheme() {
-        "http" | "https" => Ok(url),
-        scheme => {
-            Err(format!(
-                "it must be an http or https URL, not {scheme}"
-            ))
-        }
-    }
 }

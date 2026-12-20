@@ -377,11 +377,12 @@ fn json_and_csv_hold_the_same_columns() {
         at.len(),
         "2026-12-19 14:03:22.418093".len()
     );
+    // Every value is quoted, and a null is left empty.
     assert_eq!(
         row.csv(),
         format!(
-            "\"{id}\",\"{id}\",NULL,NULL,\"a, \"\"b\"\"\",\"a, \"\"b\"\"\",NULL,\"task\",NULL,NULL,\
-             \"{{\"\"goal\"\":\"\"c\"\"}}\",\"running\",NULL,NULL,\"{at}\",NULL,NULL\r\n"
+            "\"{id}\",\"{id}\",,,\"a, \"\"b\"\"\",\"a, \"\"b\"\"\",,\"task\",,,\
+             \"{{\"\"goal\"\":\"\"c\"\"}}\",\"running\",,,\"{at}\",,\r\n"
         )
     );
 }

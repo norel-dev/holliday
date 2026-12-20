@@ -285,15 +285,13 @@ impl CsvFile {
     /// Makes the file, or empties it if it exists.
     fn create(path: PathBuf) -> Result<Self, String> {
         let file = File::create(&path)
-            .and_then(|mut file| {
-                file.write_all(Row::csv_header().as_bytes())
-                    .map(|()| file)
-            })
             .map_err(|error| cannot_write(&path, error))?;
-        Ok(CsvFile {
+        let mut file = CsvFile {
             path,
             file,
-        })
+        };
+        file.write(Row::csv_header())?;
+        Ok(file)
     }
 
     /// Writes each row as it comes, until there are no
@@ -303,13 +301,18 @@ impl CsvFile {
         mut rows: UnboundedReceiver<Arc<Row>>,
     ) -> Result<(), String> {
         while let Some(row) = rows.blocking_recv() {
-            self.file
-                .write_all(row.csv().as_bytes())
-                .map_err(|error| {
-                    cannot_write(&self.path, error)
-                })?;
+            self.write(row.csv())?;
         }
         Ok(())
+    }
+
+    fn write(
+        &mut self,
+        line: String,
+    ) -> Result<(), String> {
+        self.file.write_all(line.as_bytes()).map_err(
+            |error| cannot_write(&self.path, error),
+        )
     }
 }
 

@@ -17,7 +17,6 @@ use uuid::Uuid;
 use super::{
     ToolEncoder,
     action::ActionForm,
-    csv,
     log::LogEncoder,
 };
 use crate::core::{
@@ -87,7 +86,7 @@ pub struct Row {
     pub metadata:         Option<Value>,
 }
 
-/// The time as a `DATETIME(6)` of MySQL is written, in UTC.
+/// The time in UTC, to the microsecond.
 fn time(at: &DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
 }
@@ -131,7 +130,9 @@ impl Row {
 
     /// The line of CSV that names the columns.
     pub fn csv_header() -> String {
-        csv::line(Self::COLUMNS.map(Some))
+        csv_line(
+            Self::COLUMNS.map(|name| Some(name.into())),
+        )
     }
 
     /// The row as a line of CSV.
@@ -162,7 +163,7 @@ impl Row {
             self.ended_at.as_ref().map(time),
             json(&self.metadata),
         ];
-        csv::line(values.iter().map(Option::as_deref))
+        csv_line(values)
     }
 
     /// The row of the action's end, from that of its start.
@@ -181,6 +182,18 @@ impl Row {
             ..self
         }
     }
+}
+
+/// A line of CSV, as RFC 4180 has it, with every value
+/// quoted. One that is null is left empty, without quotes,
+/// which tells it from an empty text.
+fn csv_line(values: [Option<String>; 17]) -> String {
+    let values = values.map(|value| {
+        value.map_or_else(String::new, |text| {
+            format!("\"{}\"", text.replace('"', "\"\""))
+        })
+    });
+    format!("{}\r\n", values.join(","))
 }
 
 /// A task of the run, as far as the rows of its actions go.
