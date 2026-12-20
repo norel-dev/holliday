@@ -1,0 +1,175 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFMT_TOOLCHAIN: nightly-2026-11-26
+
+jobs:
+  fmt:
+    name: Formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTFMT_TOOLCHAIN" --profile minimal --component rustfmt --no-self-update
+      - run: cargo "+$RUSTFMT_TOOLCHAIN" fmt --all -- --check
+
+  clippy:
+    name: Lints
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --workspace --all-features
+
+  image:
+    name: Docker image
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: docker build --tag holliday:ci .
+      - name: The image runs
+        run: docker run --rm holliday:ci --help
+
+  checks:
+    if: always()
+    needs: [fmt, clippy, test, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          # `image` is skipped on main
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: test "$FAILED" = false
+
+  release:
+    needs: checks
+    if: always() && needs.checks.result == 'success' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write       # create the tag and release
+      packages: write       # push to ghcr.io
+      pull-requests: read   # name the merged PR in the notes
+    # One release at a time, so two quick merges can't grab the same tag
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # full history and tags, for the commit list
+          persist-credentials: false
+
+      - name: Read version from Cargo.toml
+        id: plan
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+          tag="v$version"
+
+          # Version not bumped? Then there's nothing new to release.
+          tagged=$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)
+          if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::notice::$tag is already released. Bump the version in Cargo.toml to release."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "prev=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
+
+      # The image goes first: if it fails nothing is tagged, and the next run
+      # tries the same version again.
+      - name: Build and push image to ghcr.io
+        if: steps.plan.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"   # ghcr needs a lowercase name
+          version="${TAG#v}"
+
+          docker build \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$version" \
+            --tag "$image:$version" \
+            --tag "$image:latest" \
+            .
+          docker run --rm "$image:$version" --help
+
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push --all-tags "$image"
+
+      - name: Create GitHub release
+        if: steps.plan.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          PREV: ${{ steps.plan.outputs.prev }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists"
+            exit 0
+          fi
+
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+              --jq '.[0] // empty | "Merged #\(.number): \(.title)\n"'
+            echo "## Commits"
+            echo
+            git log --pretty='- %h %s (%an)' "${PREV:+$PREV..}HEAD"
+            if [ -n "$PREV" ]; then
+              echo
+              echo "**Full diff:** $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$PREV...$TAG"
+            fi
+          } > "$notes"
+
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$notes"
