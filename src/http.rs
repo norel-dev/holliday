@@ -1,7 +1,3 @@
-//! Sends requests to the HTTP API of a model's provider.
-//!
-//! Knows nothing of what is in them.
-
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -11,9 +7,6 @@ use serde::de::DeserializeOwned;
 pub const RETRY_DELAYS: [Duration; 2] =
     [Duration::from_secs(2), Duration::from_secs(8)];
 
-/// Sends `request`, returning the response read out of JSON
-/// or why there is none. It is sent again as [`deliver`]
-/// says.
 pub async fn send<T: DeserializeOwned>(
     request: reqwest::RequestBuilder,
     retry_delays: &[Duration],
@@ -25,17 +18,13 @@ pub async fn send<T: DeserializeOwned>(
         .map_err(|error| {
             format!(
                 "Unreadable response: {}",
-                describe(&error)
+                describe(error)
             )
         })
 }
 
-/// Sends `request`, returning the response if it succeeded,
-/// or why it did not. A request that was rate limited,
-/// or that failed through no fault of its own, is sent
-/// again after each of `retry_delays` before giving up. One
-/// that cannot be copied, such as one with a streamed body,
-/// is sent only once.
+/// A request that cannot be cloned, such as one with a
+/// streamed body, is not retried.
 pub async fn deliver(
     mut request: reqwest::RequestBuilder,
     retry_delays: &[Duration],
@@ -66,7 +55,7 @@ pub async fn deliver(
                     Err(error) => {
                         format!(
                             "(the body could not be read: {})",
-                            describe(&error)
+                            describe(error)
                         )
                     }
                 };
@@ -81,9 +70,9 @@ pub async fn deliver(
             // A request that could not even be built will
             // not be any better sent again.
             Err(error) if error.is_builder() => {
-                return Err(describe(&error));
+                return Err(describe(error));
             }
-            Err(error) => (describe(&error), None),
+            Err(error) => (describe(error), None),
         };
 
         let (Some(delay), Some(again)) =
@@ -101,10 +90,12 @@ pub async fn deliver(
 }
 
 /// The error with what caused it, which reqwest leaves out
-/// of its own message.
-fn describe(error: &reqwest::Error) -> String {
+/// of its own message, and without the URL, which may hold
+/// a secret.
+fn describe(error: reqwest::Error) -> String {
+    let error = error.without_url();
     let mut described = error.to_string();
-    let mut source = std::error::Error::source(error);
+    let mut source = std::error::Error::source(&error);
     while let Some(cause) = source {
         described.push_str(": ");
         described.push_str(&cause.to_string());

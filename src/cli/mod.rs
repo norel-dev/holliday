@@ -4,8 +4,15 @@ pub mod commands;
 
 use std::path::PathBuf;
 
-use clap::{ArgAction, Args, Parser, Subcommand};
+use clap::{
+    ArgAction,
+    Args,
+    Parser,
+    Subcommand,
+    ValueEnum,
+};
 use reqwest::Url;
+use serde_json::Value;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -22,8 +29,7 @@ pub struct Cli {
 /// What to do.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Run the task of a config, and print its log to
-    /// stdout as it ends.
+    /// Run the task of a config.
     Run(RunArgs),
     /// Verify a config is valid.
     Verify {
@@ -58,21 +64,53 @@ pub struct RunArgs {
     #[arg(short, long, action = ArgAction::Count, conflicts_with = "watch")]
     pub verbose: u8,
 
-    /// Write the log of the run to this file as it
-    /// ends.
-    #[arg(long, value_name = "PATH")]
-    pub log_file: Option<PathBuf>,
+    /// Write what happens on the run to this file as it
+    /// goes: each decision, and each action as it starts,
+    /// makes progress and ends.
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "export_format"
+    )]
+    pub export_path: Option<PathBuf>,
 
-    /// Write the run log to this file as CSV as the run
-    /// goes: a row for each action as it starts, and
-    /// another as it ends.
-    #[arg(long, value_name = "PATH")]
-    pub csv: Option<PathBuf>,
+    /// The format of the file at --export-path.
+    #[arg(long, value_enum, requires = "export_path")]
+    pub export_format: Option<ExportFormat>,
 
-    /// Send the rows of the run log to this URL as the run
-    /// goes, each as JSON in a POST request of its own.
-    /// HOLLIDAY_WEBHOOK_TOKEN, if set, is sent as a bearer
-    /// token.
+    /// Send what --export-path writes to this URL as the
+    /// run goes, each event as JSON in a POST request of
+    /// its own. HOLLIDAY_WEBHOOK_TOKEN, if set, is sent as
+    /// a bearer token.
     #[arg(long, value_name = "URL")]
     pub webhook: Option<Url>,
+
+    /// Label the run with this JSON object, which is
+    /// exported, as it is, in the `labels` of each event:
+    /// to tell runs apart, or to tie them to what they
+    /// were run for. The controllers are not shown it.
+    #[arg(long, value_name = "JSON", value_parser = json_object)]
+    pub export_labels: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ExportFormat {
+    /// A row for each event.
+    Csv,
+    /// A line for each event, each a JSON object.
+    Json,
+}
+
+fn json_object(text: &str) -> Result<Value, String> {
+    match serde_json::from_str(text) {
+        Ok(object @ Value::Object(_)) => Ok(object),
+        Ok(_) => {
+            Err(String::from(
+                "it must be a JSON object, such as '{\"ticket\": \"ABC-12\"}'",
+            ))
+        }
+        Err(error) => {
+            Err(format!("it is not JSON: {error}"))
+        }
+    }
 }

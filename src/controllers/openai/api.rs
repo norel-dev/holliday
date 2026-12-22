@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::controllers::llm::{self, http};
+use crate::{controllers::llm, http};
 
 #[derive(Serialize)]
 pub struct Request<'a> {

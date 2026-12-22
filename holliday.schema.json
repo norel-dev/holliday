@@ -291,7 +291,7 @@
         },
         "log": {
           "default": [],
-          "description": "What is already on the task's log as it starts,\nsuch as the log an earlier run printed. Left out,\nit starts with an empty log.",
+          "description": "What is already on the task's log as it starts.\nLeft out, it starts with an empty log.",
           "items": true,
           "type": "array"
         },

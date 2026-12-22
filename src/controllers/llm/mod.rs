@@ -5,7 +5,6 @@
 //! Knows no provider: each is reached through its [`Llm`].
 
 mod conversation;
-pub mod http;
 pub mod translate;
 
 pub use conversation::Conversation;

@@ -20,10 +20,6 @@ pub struct Event {
     pub kind: EventKind,
 }
 
-/// What happened. This is all a watcher is told of a run:
-/// the spans the runner traces (see
-/// [`crate::core::log::TRACE_TARGET`]) and the entries its
-/// observer is told of (see [`crate::runner::Observer`]).
 #[derive(Debug, Clone)]
 pub enum EventKind {
     /// A task started: the task that was run, or a subtask

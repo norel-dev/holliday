@@ -1,18 +1,17 @@
 /// Module for executing the run command, the main
 /// loop of the harness
-mod log;
-mod record;
+mod export;
 
 use std::{process::ExitCode, sync::Arc};
 
 use holliday::{
-    config::{self, BuiltTools, Loaded},
+    config::{self, Loaded},
     core::log::LogEntry,
     runner::{Observer, Observers, RunError},
-    serial::{log::Tracer, rows::Status},
+    serial::log::Tracer,
     tui::{
         Event,
-        WatchLayer,
+        TuiLayer,
         app::{self, Watched},
     },
 };
@@ -25,10 +24,7 @@ use tracing_subscriber::{
     util::SubscriberInitExt,
 };
 
-use self::{
-    log::{LogFile, report},
-    record::{Outputs, Recorder},
-};
+use self::export::{ExportObserver, Status};
 use super::trace_to_stderr;
 use crate::cli::RunArgs;
 
@@ -39,10 +35,6 @@ type Events = (UnboundedReceiver<Event>, Arc<dyn Observer>);
 /// How a run ended: its log, or why it failed.
 type Ended = Result<Vec<LogEntry>, RunError>;
 
-/// Runs the task of the config, drawing it on the terminal
-/// as it goes if watched, and writes its log to stdout and
-/// to the log file if given. Its run log is written as it
-/// goes, where that was asked for.
 pub async fn run(args: RunArgs) -> ExitCode {
     match try_run(args).await {
         Ok(code) => code,
@@ -60,56 +52,61 @@ async fn try_run(
         config: path,
         watch,
         verbose,
-        log_file,
-        csv,
+        export_path,
+        export_format,
         webhook,
+        export_labels,
     }: RunArgs
 ) -> Result<ExitCode, String> {
     let watching = start_tracing(watch, verbose)?;
-    let loaded = config::load(&path).map_err(|error| {
+    let config = config::load(&path).map_err(|error| {
         format!("{}: {error}", path.display())
     })?;
-    // Made before the run, so that a path that cannot be
-    // written fails before anything is spent.
-    let log_file =
-        log_file.map(LogFile::create).transpose()?;
-    let recording = Outputs::open(csv, webhook)?.record(
-        &loaded.task.name,
-        json!({
-            "goal": loaded.task.goal,
-            "config_hash": hash(&loaded.text),
-            "holliday_version": env!("CARGO_PKG_VERSION"),
-        }),
-        loaded.tools.log_codecs(),
-    );
-    let recorder = recording
-        .as_ref()
-        .map(|recording| recording.recorder());
+    let exporters = export::exporter_factory(
+        export_path.zip(export_format),
+        webhook,
+    )?;
+    let export = (!exporters.is_empty()).then(|| {
+        Arc::new(ExportObserver::start(
+            exporters,
+            &config.task.name,
+            json!({
+                "goal": config.task.goal,
+                "config_hash": hash(&config.text),
+                "holliday_version": env!("CARGO_PKG_VERSION"),
+            }),
+            export_labels,
+            config.tools.log_codecs(),
+        ))
+    });
 
-    let ran =
-        run_task(loaded, watching, verbose > 0, recorder)
-            .await;
-    let recorded = match recording {
-        Some(recording) => {
+    let ran = run_task(
+        config,
+        watching,
+        verbose > 0,
+        export.clone(),
+    )
+    .await;
+    let exported = match export {
+        Some(export) => {
             if let Err(why) = &ran {
-                recording
-                    .recorder()
+                export
                     .end(Status::Failed, Some(why.clone()));
             }
-            recording.finish().await
+            export.finish().await
         }
         None => Ok(()),
     };
 
-    let (ended, tools) = ran?;
-    let code = report(
-        ended,
-        &tools,
-        log_file,
-        &mut std::io::stdout().lock(),
-    );
-    // Only now, so that the log is printed all the same.
-    recorded.map(|()| code)
+    let ended = ran?;
+    if let Err(error) = &ended {
+        eprintln!("The task failed: {error}");
+    }
+    exported?;
+    Ok(match ended {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    })
 }
 
 /// The SHA-256 of the config as it was written, in hex,
@@ -126,8 +123,8 @@ fn hash(config: &str) -> String {
 /// not.
 ///
 /// A run that is watched has its traces drawn on the
-/// terminal instead (see `holliday::tui`), and nothing
-/// else written to stderr meanwhile.
+/// terminal instead (see `holliday::tui`), and written to
+/// stderr once the terminal is given back.
 fn start_tracing(
     watch: bool,
     verbose: u8,
@@ -138,19 +135,14 @@ fn start_tracing(
     }
     app::check_terminal()
         .map_err(|why| format!("run --watch: {why}"))?;
-    let (layer, events) = WatchLayer::new();
+    let (layer, events) = TuiLayer::new();
     let observer = layer.observer();
     tracing_subscriber::registry()
-        .with(layer.with_filter(WatchLayer::filter()))
+        .with(layer.with_filter(TuiLayer::filter()))
         .init();
     Ok(Some((events, observer)))
 }
 
-/// Runs the task, watching it if there are events to draw,
-/// or else tracing each entry logged if `verbose`, and
-/// telling `recorder`, if any, what happens. Gives
-/// back how it ended, and the tools it ran with, to write
-/// its log with.
 async fn run_task(
     Loaded {
         runner,
@@ -160,14 +152,14 @@ async fn run_task(
     }: Loaded,
     watching: Option<Events>,
     verbose: bool,
-    recorder: Option<Arc<Recorder>>,
-) -> Result<(Ended, BuiltTools), String> {
+    export: Option<Arc<ExportObserver>>,
+) -> Result<Ended, String> {
     let controllers = task.controllers.clone();
     let displays = tools.displays();
     let log = task.log.entries.clone();
     let mut observers: Vec<Arc<dyn Observer>> = Vec::new();
-    if let Some(recorder) = &recorder {
-        observers.push(recorder.clone());
+    if let Some(export) = &export {
+        observers.push(export.clone());
     }
     let start = |observers| {
         let run =
@@ -175,8 +167,8 @@ async fn run_task(
                 Observers(observers),
             )))
             .run(task);
-        match recorder {
-            Some(recorder) => recorder.record(run),
+        match export {
+            Some(export) => export.follow(run),
             None => run,
         }
     };
@@ -187,14 +179,14 @@ async fn run_task(
                 &log,
             )));
         }
-        return Ok((start(observers).await, tools));
+        return Ok(start(observers).await);
     };
     observers.push(observer);
     let run = start(observers);
     match app::watch(events, controllers, displays, run)
         .await
     {
-        Ok(Watched::Ended(ended)) => Ok((ended, tools)),
+        Ok(Watched::Ended(ended)) => Ok(ended),
         Ok(Watched::Interrupted) => interrupted(),
         Err(error) => {
             Err(format!(

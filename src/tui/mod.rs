@@ -1,16 +1,9 @@
 //! The terminal UI that draws a run. Today it draws a run
 //! as it goes, for `holliday run --watch`.
 //!
-//! The watcher is told of a run only by the spans the
-//! runner traces (see [`crate::core::log::TRACE_TARGET`])
-//! and the entries its observer is told of (see
-//! [`crate::runner::Observer`]), so it changes nothing of
-//! how a task runs. What it is told flows one way through
-//! it:
 //!
-//! - [`WatchLayer`], a tracing layer, and its observer turn
-//!   what they are told into [`Event`]s and send them on,
-//!   never waiting.
+//! - [`TuiLayer`] and its observer turn what they are told
+//!   into [`Event`]s and send them on, never waiting.
 //! - [`Run`] takes in the events, and knows from them what
 //!   each task and each controller is doing, and everything
 //!   that happened.
@@ -27,11 +20,12 @@ mod event;
 mod layer;
 mod model;
 mod summary;
+mod tuiobserver;
 mod view;
 
 pub use display::ToolDisplay;
 pub use event::{Event, EventKind, TaskId};
-pub use layer::WatchLayer;
+pub use layer::TuiLayer;
 pub use model::{
     ActionState,
     ActionStatus,

@@ -174,13 +174,8 @@ impl HistoryPart {
     ];
 }
 
-/// The target of the spans the runner traces each task and
-/// each decision under. The runner does not trace log
-/// entries itself: whoever watches a run is told of them as
-/// the runner's observer (see `runner::Observer`), and
-/// `serial::log::Tracer` is one that traces each entry
-/// under this target, in the span of its task, with the
-/// entry as JSON in its `entry` field.
+/// The target that tasks, decisions and log entries are
+/// traced under.
 pub const TRACE_TARGET: &str = "holliday::log";
 
 /// The name of the span each task runs in, at `info` with

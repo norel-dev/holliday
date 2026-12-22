@@ -1,9 +1,5 @@
 //! The serialized forms of holliday's data that carry tool
-//! data: actions, and the log. They are what whoever reads
-//! or writes that data at an edge uses (the config, a
-//! controller that speaks JSON, the exported log), and they
-//! keep the shape the core types had when they were
-//! serialized directly.
+//! data: actions, and the log.
 //!
 //! Each form is generic over `V`, what tool data is written
 //! as. Turning a tool's data into or out of `V` is up to
@@ -13,7 +9,6 @@
 
 pub mod action;
 pub mod log;
-pub mod rows;
 
 use crate::core::tool::ToolValue;
 

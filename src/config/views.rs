@@ -59,9 +59,8 @@ where
     }
 }
 
-/// The view of a tool that the log has, as a run exports
-/// it and a config imports it: each of the tool's data
-/// written as JSON and read back out of it, as it was.
+/// The view of a tool that the log has: each of the tool's
+/// data written as JSON and read back out of it, as it was.
 pub trait LogCodec: Send + Sync {
     fn encode(
         &self,
