@@ -72,9 +72,9 @@ pub enum ControllerError {
     /// The controller's memory or metadata could not be
     /// turned into or out of JSON.
     Json(String),
-    /// The controller decided on something the runner
-    /// cannot carry out, such as a cancel of an action that
-    /// is not on the task. It was not logged.
+    /// The controller decided on something that cannot be
+    /// carried out, such as a cancel of an action that is
+    /// not on the task. It was not logged.
     InvalidDecision(String),
 }
 
@@ -121,8 +121,7 @@ impl std::error::Error for ControllerError {}
 /// registered twice under different names is two
 /// controllers.
 pub trait Controller: Send + Sync {
-    /// What this kind of controller is called in a config's
-    /// `type`.
+    /// What this kind of controller is called.
     const KIND: &'static str;
 
     /// What the controller remembers about a task between
@@ -140,15 +139,15 @@ pub trait Controller: Send + Sync {
 
     /// Decides what happens next on `task`. `tools` are the
     /// tools the task allows, which are the only ones a
-    /// decision can run. `system_prompt` is what the config
-    /// says to tell the controller, on top of whatever it
-    /// tells itself, such as the system prompt of a model.
-    /// `decide_again` is when the runner asks it again,
-    /// should it be standing and not end its part, so that
-    /// it knows when to wait. `memory` starts out as the
-    /// default and is handed back on every later decision
-    /// the controller makes on the same task; changes made
-    /// by a decision that fails are not kept.
+    /// decision can run. `system_prompt` is what to tell
+    /// the controller, on top of whatever it tells itself,
+    /// such as the system prompt of a model. `decide_again`
+    /// is when the controller is asked again, should it be
+    /// standing and not end its part, so that it knows when
+    /// to wait. `memory` starts out as the default and is
+    /// handed back on every later decision the controller
+    /// makes on the same task; changes made by a decision
+    /// that fails are not kept.
     fn decide(
         &self,
         task: &Task,
@@ -172,13 +171,13 @@ pub trait Controller: Send + Sync {
         tool: &str,
     ) -> bool;
 
-    /// Tells the controller how the runner recorded the
-    /// decision it just made on the task: with the ids it
-    /// gave the decision and its actions, which later
-    /// decisions refer to them by. Called before the
-    /// controller is next asked to decide on the task,
-    /// unless the task was cancelled meanwhile and the
-    /// decision not recorded. A controller that does not
+    /// Tells the controller how the decision it just made
+    /// on the task was recorded: with the ids of the
+    /// decision and its actions, which later decisions
+    /// refer to them by. Called before the controller is
+    /// next asked to decide on the task, unless the task
+    /// was cancelled meanwhile and the decision not
+    /// recorded. A controller that does not
     /// keep track of ids leaves it as it is.
     fn recorded(
         &self,

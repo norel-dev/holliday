@@ -28,7 +28,10 @@ use holliday::{
         json::UsesJsonTools,
     },
     core::{
-        action::ContinueActionTypeKind,
+        action::{
+            ContinueActionType,
+            ContinueActionTypeKind,
+        },
         controller::{
             Controller,
             ControllerError,
@@ -42,6 +45,7 @@ use holliday::{
     tools::shell::ShellTool,
 };
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 fn tool_use(
     id: &str,
@@ -125,6 +129,67 @@ fn unavailable(
             )
         }
     }
+}
+
+/// The log a task starts with is cached apart from the
+/// task, so that others that inherit the same log read it
+/// from there.
+#[tokio::test]
+async fn the_log_a_task_starts_with_has_a_cache_breakpoint_of_its_own()
+ {
+    let (base_url, requests) =
+        serve(vec![ok(reply(json!([tool_use(
+            "toolu_1",
+            "complete",
+            json!({ "report": "read it" })
+        )])))])
+        .await;
+    let mut task = greet();
+    task.log.entries.push(LogEntry::PreAction {
+        id:       Uuid::new_v4(),
+        action:   ContinueActionType::Message {
+            message:   String::from("Be kind"),
+            reference: None,
+        },
+        optional: false,
+    });
+
+    Controller::decide(
+        &controller(&base_url),
+        &task,
+        &[shell()],
+        None,
+        DecideAgain::OnOutcome,
+        &mut Conversation::default(),
+    )
+    .await
+    .unwrap();
+
+    let requests = requests.lock().unwrap();
+    let told = requests[0]["messages"][0]["content"]
+        .as_array()
+        .unwrap();
+    let [log, about] = &told[..] else {
+        panic!(
+            "the log and the task should be told apart: {told:?}"
+        )
+    };
+    assert!(
+        log["text"].as_str().unwrap().contains("Be kind")
+    );
+    assert_eq!(log["cache_control"]["type"], "ephemeral");
+    assert!(
+        about["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Task: greet\nGoal: Say hi")
+    );
+    assert!(about.get("cache_control").is_none());
+    // That of the whole request is still there.
+    assert_eq!(
+        requests[0]["cache_control"]["type"],
+        "ephemeral"
+    );
 }
 
 #[tokio::test]

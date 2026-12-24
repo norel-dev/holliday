@@ -192,7 +192,8 @@ impl Llm for &OpenAiController {
     /// An item for each of `told`, as the API takes the
     /// result of each call in one of its own. It has no
     /// field for whether a result is an error, which the
-    /// content of each that is says.
+    /// content of each that is says. Nor does it have to be
+    /// told what to cache.
     fn tell(
         &self,
         told: Vec<Told>,
@@ -200,7 +201,8 @@ impl Llm for &OpenAiController {
         told.into_iter()
             .map(|told| {
                 match told {
-                    Told::Text(text) => {
+                    Told::Text(text)
+                    | Told::Prefix(text) => {
                         json!({ "role": "user", "content": text })
                     }
                     Told::Result {

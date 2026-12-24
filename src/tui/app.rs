@@ -309,6 +309,25 @@ static DRAWING: OnceLock<ThreadId> = OnceLock::new();
 /// controllers, which the runner catches.
 static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Warnings held back while the screen was taken.
+static WARNINGS: Mutex<Vec<String>> =
+    Mutex::new(Vec::new());
+
+/// Writes a warning to stderr, once the screen is given
+/// back if it is taken.
+pub(super) fn write_warning(message: String) {
+    let Ok(mut held) = WARNINGS.lock() else {
+        return;
+    };
+    // Read under the lock, so that none is held back after
+    // `give_back` wrote those that were.
+    if TAKEN.load(Ordering::SeqCst) {
+        held.push(message);
+    } else {
+        eprintln!("{message}");
+    }
+}
+
 /// The panics told while the screen was taken, from the
 /// `from`th on.
 fn panics_since(from: usize) -> Vec<String> {
@@ -390,7 +409,8 @@ impl Drop for Screen {
 }
 
 /// Gives the screen back as it was, if it was taken, and
-/// tells the panics that were held back while it was.
+/// tells the panics and warnings that were held back while
+/// it was.
 fn give_back() {
     if TAKEN.swap(false, Ordering::SeqCst) {
         let _ = disable_raw_mode();
@@ -401,6 +421,11 @@ fn give_back() {
         );
         for panic in panics_since(0) {
             eprintln!("{panic}");
+        }
+        if let Ok(mut held) = WARNINGS.lock() {
+            for warning in held.drain(..) {
+                eprintln!("{warning}");
+            }
         }
     }
 }

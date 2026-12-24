@@ -65,8 +65,7 @@ Run holliday by providing it with a configuration file:
 holliday run task.toml
 ```
 
-The log of the run is printed to stdout as it ends. Adding `--log-file <file>` also writes it to that file for further analysis,
-and `-v` (or `-vv`) shows more of what happens along the way on stderr.
+A run prints nothing unless it fails. `-v` (or `-vv`) shows what happens along the way on stderr.
 
 Other commands:
 
@@ -75,6 +74,18 @@ Other commands:
 - `holliday explain [key path]` explains what a part of a config takes, e.g. `holliday explain tools.shell`.
 
 Run `holliday --help` or `holliday <command> --help` for every option.
+
+### Exporting a run
+What happens on a run can be exported as it happens, for further analysis: each decision, and each action as it starts, makes
+progress and ends.
+
+- `--export-path <file> --export-format <csv|json>` writes it to a file. CSV has a row for each event, and JSON a line for each,
+  with the same fields.
+- `--webhook <url>` sends each event as JSON in a POST request of its own. `HOLLIDAY_WEBHOOK_TOKEN`, if set, is sent as a bearer
+  token. An event that cannot be sent is warned of on stderr, and does not fail the run.
+- `--export-labels <json>` adds a JSON object of your own to every event, e.g. `--export-labels '{"ticket": "ABC-12"}'`.
+
+Once the run is over, holliday waits until every event has been exported before it exits.
 
 ### Viewing a live run
 You can watch the task being worked on live by adding `--watch` (`holliday run --watch task.toml`). This will display

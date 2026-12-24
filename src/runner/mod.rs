@@ -1,4 +1,5 @@
 mod configured;
+mod observer;
 mod state;
 pub mod validate;
 
@@ -12,6 +13,8 @@ use std::{
 };
 
 pub use configured::ConfiguredController;
+use observer::TellOnDrop;
+pub use observer::{Observer, Observers, StartedBy};
 use serde_json::Value;
 use state::{Recorded, RunningTask, StopAsked};
 use tokio::{sync::watch, task::JoinSet};
@@ -50,63 +53,6 @@ pub struct Runner {
     pub controllers: HashMap<String, ConfiguredController>,
     pub tools:       HashMap<String, Arc<dyn ErasedTool>>,
     pub observer:    Option<Arc<dyn Observer>>,
-}
-
-/// Is told of every entry logged on a run, as it is logged:
-/// how whoever watches a run, such as the TUI, follows it.
-///
-/// It is called while the task's state is locked, in the
-/// order entries are logged, so it must be quick and must
-/// not call back into the runner. One that has work to do
-/// hands the entry on, as to a channel.
-pub trait Observer: Send + Sync {
-    /// The task `name` started, and its entries are logged
-    /// under the key `task`. `action` is the action that
-    /// started it, `None` for the task that was run. It is
-    /// told before any entry of the task is logged.
-    fn task_started(
-        &self,
-        _task: Uuid,
-        _name: &str,
-        _action: Option<Uuid>,
-    ) {
-    }
-
-    /// `entry` was logged on the task `task`: the key the
-    /// `task` span of that task has in its `key` field
-    /// (see [`TASK_SPAN`]).
-    fn logged(
-        &self,
-        task: Uuid,
-        entry: &LogEntry,
-    );
-}
-
-/// Several observers as one: each is told of everything, in
-/// order.
-pub struct Observers(pub Vec<Arc<dyn Observer>>);
-
-impl Observer for Observers {
-    fn task_started(
-        &self,
-        task: Uuid,
-        name: &str,
-        action: Option<Uuid>,
-    ) {
-        for observer in &self.0 {
-            observer.task_started(task, name, action);
-        }
-    }
-
-    fn logged(
-        &self,
-        task: Uuid,
-        entry: &LogEntry,
-    ) {
-        for observer in &self.0 {
-            observer.logged(task, entry);
-        }
-    }
 }
 
 pub type Run = Pin<
@@ -161,11 +107,22 @@ impl Runner {
         &self,
         key: Uuid,
         name: &str,
-        action: Option<Uuid>,
+        by: Option<StartedBy>,
     ) {
         if let Some(observer) = &self.observer {
-            observer.task_started(key, name, action);
+            observer.task_started(key, name, by);
         }
+    }
+
+    fn tell_on_drop(
+        &self,
+        tell: impl FnOnce(&dyn Observer) + Send + 'static,
+    ) -> TellOnDrop {
+        let observer = self.observer.clone();
+        TellOnDrop(observer.map(|observer| {
+            Box::new(move || tell(&*observer))
+                as Box<dyn FnOnce() + Send>
+        }))
     }
 
     /// Runs the task as `run` does, but for `stop`: once it
@@ -179,10 +136,16 @@ impl Runner {
         span: Span,
         key: Uuid,
     ) -> Run {
-        Box::pin(
-            self.run_task(task, stop, span.clone(), key)
-                .instrument(span),
-        )
+        let ended = self.tell_on_drop(move |observer| {
+            observer.task_ended(key);
+        });
+        let run = self
+            .run_task(task, stop, span.clone(), key)
+            .instrument(span);
+        Box::pin(async move {
+            let _ended = ended;
+            run.await
+        })
     }
 
     async fn run_task(
@@ -200,12 +163,12 @@ impl Runner {
             (task.pre.clone(), task.post.clone());
         let tools =
             self.definitions(&task.settings.tools_allowed);
-        let observer = self
-            .observer
-            .as_ref()
-            .map(|observer| (key, observer.clone()));
         let running = Arc::new(RunningTask::new(
-            task, tools, span, observer,
+            task,
+            tools,
+            span,
+            key,
+            self.observer.clone(),
         ));
 
         let work = async {
@@ -593,6 +556,16 @@ impl Runner {
         // it closes after the decision is logged, or once
         // the controller failed or was stopped.
         let span = tracing::info_span!(target: TRACE_TARGET, parent: running.span(), DECIDE_SPAN, controller = %id);
+        let key = running.key();
+        if let Some(observer) = &self.observer {
+            observer.decision_started(key, id);
+        }
+        let _decided = self.tell_on_drop({
+            let id = id.to_string();
+            move |observer| {
+                observer.decision_ended(key, &id)
+            }
+        });
         deciding.spawn({
             let (runner, running, task, id, mut memory) = (
                 self.clone(),
@@ -900,7 +873,14 @@ impl Runner {
                 };
                 let key = Uuid::new_v4();
                 let span = tracing::info_span!(target: TRACE_TARGET, parent: running.span(), TASK_SPAN, name = %name, action = %id, key = %key);
-                self.tell_started(key, &name, Some(id));
+                self.tell_started(
+                    key,
+                    &name,
+                    Some(StartedBy {
+                        task:   running.key(),
+                        action: id,
+                    }),
+                );
                 match self
                     .run_until(subtask, stop, span, key)
                     .await

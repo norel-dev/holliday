@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::controllers::llm::{self, http};
+use crate::{controllers::llm, http};
 
 const API_VERSION: &str = "2026-10-21";
 const FALLBACK_BETA: &str =

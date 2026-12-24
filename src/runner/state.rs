@@ -798,6 +798,8 @@ pub(super) struct RunningTask {
     /// The tools the task allows, as its controllers are
     /// shown them.
     pub(super) tools: Vec<ToolDefinition>,
+    /// What the observer knows the task by.
+    key:              Uuid,
     state:            Mutex<State>,
     /// An outcome or a decision was logged, or a standing
     /// controller was retired: what a wait may be over at.
@@ -808,19 +810,20 @@ pub(super) struct RunningTask {
 }
 
 impl RunningTask {
-    /// The task, to be run with the tools described under
-    /// `span`. `observer`, if any, is told of each entry
-    /// logged on it, by the key given with it.
     pub(super) fn new(
         task: Task,
         tools: Vec<ToolDefinition>,
         span: Span,
-        observer: Option<(Uuid, Arc<dyn Observer>)>,
+        key: Uuid,
+        observer: Option<Arc<dyn Observer>>,
     ) -> Self {
         RunningTask {
             tools,
+            key,
             state: Mutex::new(State::new(
-                task, span, observer,
+                task,
+                span,
+                observer.map(|observer| (key, observer)),
             )),
             changed: Notify::new(),
             stopping: Notify::new(),
@@ -832,6 +835,8 @@ impl RunningTask {
     pub(super) fn span(&self) -> Span {
         self.state().span.clone()
     }
+
+    pub(super) fn key(&self) -> Uuid { self.key }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()

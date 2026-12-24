@@ -104,9 +104,7 @@ impl<M> Conversation<M> {
             &log,
         );
         if self.messages.is_empty() {
-            told.push(Told::Text(translate::briefing(
-                task, &log,
-            )?));
+            told.extend(translate::briefing(task, &log)?);
         } else if let Some(news) = translate::news(
             unseen,
             &self.decisions,

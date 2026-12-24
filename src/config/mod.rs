@@ -88,9 +88,8 @@ struct TaskSpec {
     /// What the task is for, which its controllers are
     /// told.
     goal:        String,
-    /// What is already on the task's log as it starts,
-    /// such as the log an earlier run printed. Left out,
-    /// it starts with an empty log.
+    /// What is already on the task's log as it starts.
+    /// Left out, it starts with an empty log.
     #[serde(default)]
     #[schemars(with = "Vec<serde_json::Value>")]
     log:         Vec<EntryForm>,
@@ -223,10 +222,6 @@ fn construct<K, T>(
     Ok(constructed)
 }
 
-/// What a config sets up: the runner, the task to run on
-/// it, and the tools it set up with all their views, for
-/// whoever else takes part in the run (to write its log, or
-/// to watch it).
 pub struct Loaded {
     pub runner: Runner,
     pub task:   Task,
