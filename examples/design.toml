@@ -1,0 +1,191 @@
+#:schema ../holliday.schema.json
+
+### Top Level Configuration
+
+## Tools: custom and scoped utilities controllers can use.
+# The name of the tool can be arbitrarily chosen
+[tools.read]
+# The type of the tool. For a list of possible tools, please run
+# `holliday explain tools`
+type = "read"
+# Files outside of this directory cannot be read.
+# This allows fine grained control over what controllers
+# have access to.
+dir = "."
+
+# A search tool to allow searching only
+# the codebase.
+[tools.search]
+type = "search"
+dir = "."
+
+# A tool dedicated to writing only
+# to a specific folder that will contain
+# the final design spec.
+[tools.write_design]
+type = "edit"
+dir = "designs"
+
+# A fetch tool to allow fetching websites
+# from the internet.
+[tools.fetch_rust_docs]
+type = "fetch"
+# Which domains are allowed to be accessed. Good for security
+# and combatting context injection, but can degrade performance
+# when working on complex tasks. If you run in a sandboxed environment,
+# you can add '*' to allow all domains.
+allowed_hosts = ["docs.rs", "doc.rust-lang.org"]
+# Optional: the maximum amount of bytes to be returned from a fetch. Allowing
+# too much can cause an out of memory exception, but allowing too little can lead
+# to missed information from the fetch. Default 100,000
+#max_bytes = 100000
+
+
+## Controllers: Who makes the decisions.
+# The name of the controller can be arbitrarily chosen.
+[controllers.claude_opus]
+# The type of the controller. For a list of possible controllers,
+# run `holliday explain controllers`
+type = "claude"
+# Told to the controller at the beginning of every task. This is the only
+# thing (other than the log) being sent to the model except a basic explanation of what values
+# should be returned in the controllers specific implementation module.
+system_prompt = ""
+# The rest of the values are claude specific. To see what values your specific
+# controller takes, run `holliday explain controllers.[controller_type]`
+model = "claude-opus-5-5"
+effort = "high"
+max_tokens = 32000
+fallbacks = true
+api_key_env = "ANTHROPIC_API_KEY"
+keep_warm = true
+keep_warm_margin_secs = 60
+keep_warm_max_idle_secs = 1800
+decide_again = "once_settled"
+
+
+## Pre Actions: run in order, before the main task.
+[[task.pre]]
+# Whether the task goes on if this fails.
+#optional = false
+
+# For a list of possible pre/post actions, run
+# `holliday explain task.pre.action`
+[task.pre.action.Message]
+message = """
+The feature to design: 
+
+< INSERT HERE >
+"""
+
+[[task.pre]]
+[task.pre.action.Message]
+message = """
+Rules for the design of a feature:
+	-	Only write signatures & justifications. Do not write implementation details.
+    - 	Say how the feature behaves, errors and edge cases included.
+    - 	Your design must take into account existing modules written in this codebase. 
+		If you believe you need to create new abstractions, specify WHY they are needed 
+		and WHY existing abstractions do not allow you to implement this issue.
+    - 	If deletion of part of an existing abstractions is needed, all you will 
+		do is respond with the reason a change is needed and where, and then reject the task. 
+		Such a problem occurring means an existing design decision does not take
+        the new issue into possible account and a redesign might be needed, which is not the scope of
+        this issue. Adding to an existing abstraction is not a problem.
+    - 	Test any shared abstraction against a second, different implementation. List what
+        that implementation would have to write, and what it would have to copy. Anything
+        it would copy belongs in the shared module. Don't add this exercise to the design.
+    - 	Before answering, review the design against these rules and fix what fails.
+    - 	Before designing, list the conventions the codebase uses to separate concerns
+        (e.g. associated types, generics, where serialization happens), with a
+        file reference for each. Your design must follow them, or say why it doesn't.
+	- 	If the language, framework or a library we already use has a feature for it,
+        use that feature. This holds even when a custom version would be shorter or simpler.
+    - 	Use it the way the official docs show, so that it looks familiar and can be looked up.
+    - 	Before writing a helper, wrapper or parser, check the docs for an existing feature.
+        Don't rely on memory.
+    - 	Write custom code only when no existing feature does the job.
+    - 	For well-known problems that are easy to get wrong, such as auth, dates,
+        retries or parsing standard formats, prefer adding an established library
+        over writing our own.
+    - 	Order what you write by what a first-time reader could not guess, not by convention or by what you consider important.
+        What would surprise them goes where they will see it without searching; what they already know how to find goes after it.
+        Do this by placement first and by comments only when placement can't. If nothing would surprise them, add nothing.
+
+**Moving, renaming, making generic or narrowing a type is not deletion, but list every such change**
+
+
+Remember in your design that overengineering is something to avoid. When designing, you should look
+for the minimum amount of abstractions needed to achieve your result.
+"""
+
+[[task.pre]]
+[task.pre.action.Task]
+name = "issue relevant code search"
+goal = """
+A developer will come up with a design of the feature listed in the log in the future.
+Your goal is to search the codebase for files that are relevant for the design of the feature.
+These read files will be shown to the designer.
+"""
+
+[task.pre.action.Task.settings]
+is_forkable = false
+inherit_history = ["PreActions"]
+continue_actions_allowed = ["Tool", "Wait", "Cancel"]
+tools_allowed = ["read", "search", "fetch_rust_docs"]
+return_log = true
+
+[[task.pre]]
+[task.pre.action.Task]
+name = "design"
+goal = """
+You are a senior engineer tasked with coming up with a design for the issue stated.
+State the design in your final report.
+"""
+
+[task.pre.action.Task.settings]
+is_forkable = true
+inherit_history = ["PreActions"]
+continue_actions_allowed = ["Tool", "Task", "Wait", "Cancel"]
+tools_allowed = ["read", "search", "fetch_rust_docs"]
+return_log = false
+
+## Task: the mission the controllers work on.
+[task]
+name = "design review"
+goal = """
+Your goal is to review the proposed design to the feature specified. You will
+need to evaluate the design based on the design rules listed in the logs. 
+A good evaluation challenges the hidden inefficiencies the design possibly creates for
+future features/developers, finds overcomplicated abstractions that can be simplified, 
+or missed abstractions that the designer decided was too complex but judged incorrectly.
+Do not overfixiate on design failure, as most of the times the design might be good already. 
+Only propose flaws you find in the design if they are truly impactful.
+
+After evaluating, use the `write_design` tool to write the full design, with your
+corrections, to a new markdown file named after the feature. Your report says which
+file you wrote, what you corrected and why.
+"""
+
+# A controller that works on the task. Each has a block of its own.
+[[task.controllers]]
+name = "claude_opus"
+# Whether it works on the task from the start (true), 
+# or only when another controller invokes it (false).
+standing = true
+# Whether other controllers see only its messages (true), or all that it does (false).
+segregated = false
+
+# These also limit the pre and post actions, and every subtask: none can use a tool or
+# take a kind of action that is not allowed here.
+[task.settings]
+# Whether it can start subtasks.
+is_forkable = true
+# Which context from a parent task to inherit.
+inherit_history = []
+# Actions the controller is allowed to take. For a complete list of all possible
+# actions, run `holliday explain task.settings.continue_actions_allowed`
+continue_actions_allowed = ["Tool", "Task", "Message", "Wait", "Cancel"]
+tools_allowed = ["read", "search", "fetch_rust_docs", "write_design"]
+# Whether a subtask gives its parent its whole log (true), or only its report (false).
+return_log = true
