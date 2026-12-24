@@ -123,6 +123,12 @@ fn block(told: Told) -> Value {
         Told::Text(text) => {
             json!({ "type": "text", "text": text })
         }
+        // A breakpoint of its own, as that of the request
+        // is at its end, which conversations that only
+        // start alike do not share.
+        Told::Prefix(text) => {
+            json!({ "type": "text", "text": text, "cache_control": api::CacheControl::default() })
+        }
         Told::Result {
             call,
             content,

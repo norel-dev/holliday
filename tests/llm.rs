@@ -6,7 +6,14 @@ mod common;
 
 use std::collections::{HashSet, VecDeque};
 
-use common::{shell, task, views, with_controllers};
+use common::{
+    settings,
+    shell,
+    start,
+    task,
+    views,
+    with_controllers,
+};
 use holliday::{
     controllers::llm::{
         self,
@@ -17,7 +24,14 @@ use holliday::{
         Tool,
         ToolCall,
         Usage,
-        translate::{decision, news, owed, results, tools},
+        translate::{
+            briefing,
+            decision,
+            news,
+            owed,
+            results,
+            tools,
+        },
     },
     core::{
         action::{
@@ -34,7 +48,7 @@ use holliday::{
             Reasoned,
             RecordedDecisionType,
         },
-        log::LogEntry,
+        log::{HistoryPart, LogEntry},
         outcome::{
             ActionResult,
             Conclusion,
@@ -71,7 +85,7 @@ fn result(told: &Told) -> (&str, &str, bool) {
             content,
             is_error,
         } => (call, content, *is_error),
-        Told::Text(text) => {
+        Told::Text(text) | Told::Prefix(text) => {
             panic!("should be a result: {text}")
         }
     }
@@ -692,6 +706,57 @@ fn a_call_whose_arguments_could_not_be_read_is_answered_with_an_error()
 }
 
 // ---------------------------------------------------------------------------
+// What a model is told first
+// ---------------------------------------------------------------------------
+
+/// Tasks that inherit the same log share the cache of it
+/// only if what they are told is the same to the letter up
+/// to its end.
+#[test]
+fn tasks_that_inherit_the_same_log_are_told_it_first_and_alike()
+ {
+    let mut parent = task(&["main"], &["shell"]);
+    // An action with settings, whose sets have no order of
+    // their own.
+    let inherited = Uuid::new_v4();
+    parent.log.entries.push(LogEntry::PreAction {
+        id:       inherited,
+        action:   start("search", settings(&["shell"])),
+        optional: false,
+    });
+    let mut inheriting = settings(&["shell"]);
+    inheriting.inherit_history =
+        [HistoryPart::PreActions].into();
+    let told = |name: &str, goal: &str| {
+        let task = parent
+            .new_task(name, goal, &inheriting, None)
+            .unwrap();
+        let views = views();
+        let log =
+            LogEncoder::new(&views, &task.log.entries);
+        briefing(&task, &log).unwrap()
+    };
+
+    let first = told("first", "Look for gaps");
+    let second = told("second", "Look for bias");
+
+    let [Told::Prefix(log), Told::Text(about)] = &first[..]
+    else {
+        panic!("the log should come first: {first:?}")
+    };
+    assert!(log.contains(&inherited.to_string()), "{log}");
+    assert!(!log.contains("first"), "{log}");
+    assert!(
+        about.starts_with(
+            "Task: first\nGoal: Look for gaps"
+        ),
+        "{about}"
+    );
+    assert_eq!(first[0], second[0]);
+    assert_ne!(first[1], second[1]);
+}
+
+// ---------------------------------------------------------------------------
 // Asking a model for a decision
 // ---------------------------------------------------------------------------
 
@@ -727,7 +792,8 @@ impl Llm for Fake {
         told.into_iter()
             .map(|told| {
                 match told {
-                    Told::Text(text) => text,
+                    Told::Text(text)
+                    | Told::Prefix(text) => text,
                     Told::Result {
                         call,
                         ..

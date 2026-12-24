@@ -75,7 +75,7 @@ decide_again = "once_settled"
 message = """
 The feature to design: 
 
-< INSERT HERE >
+on call controllers should have an option that when set they DO NOT inherit task history. example use case: on call controller is there ONLY to answer messages from a standing controller. it doesnt get any info that isnt given in the message.
 """
 
 [[task.pre]]
@@ -125,7 +125,7 @@ name = "issue relevant code search"
 goal = """
 A developer will come up with a design of the feature listed in the log in the future.
 Your goal is to search the codebase for files that are relevant for the design of the feature.
-These read files will be shown to the designer.
+These read files will be shown to the designer. Report files and facts, never suggest anything.
 """
 
 [task.pre.action.Task.settings]
@@ -156,11 +156,18 @@ name = "design review"
 goal = """
 Your goal is to review the proposed design to the feature specified. You will
 need to evaluate the design based on the design rules listed in the logs. 
-A good evaluation challenges the hidden inefficiencies the design possibly creates for
-future features/developers, finds overcomplicated abstractions that can be simplified, 
-or missed abstractions that the designer decided was too complex but judged incorrectly.
-Do not overfixiate on design failure, as most of the times the design might be good already. 
-Only propose flaws you find in the design if they are truly impactful.
+
+For the evaluation, run three tasks with inherited history, but do not inherit their logs. Each one should challenge the design
+from a different perspective:
+- "Does the design answer the request? Is it possible the issuer of the request will reject the design?"
+- "Does the design follow all of the design rules? Is it kept to code signatures and justifications?"
+- "Is the design possibly biased? Are there possibly unread files in context that could influence the design?"
+
+Give all three exactly this task's settings, except `inherit_history`, which is only `PreActions`, and `return_log`,
+which is false. They then reuse this task's cached history. Tell each in its goal to only read and search, and never
+to write files or start subtasks. Start all three together.
+
+Once these tasks finish, take their results into account, but do not take them as absolute. They could also be flawed.
 
 After evaluating, use the `write_design` tool to write the full design, with your
 corrections, to a new markdown file named after the feature. Your report says which
