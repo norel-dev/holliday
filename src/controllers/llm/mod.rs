@@ -5,7 +5,6 @@
 //! Knows no provider: each is reached through its [`Llm`].
 
 mod conversation;
-pub mod http;
 pub mod translate;
 
 pub use conversation::Conversation;
@@ -72,6 +71,11 @@ pub struct Tool {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Told {
     Text(String),
+    /// A text the conversation starts with that others may
+    /// start with too, word for word. A provider that has
+    /// to be told what to cache is told to cache up to its
+    /// end.
+    Prefix(String),
     /// The result of a call the model made.
     Result {
         /// The [`ToolCall::id`] of the call.

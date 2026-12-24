@@ -1,17 +1,10 @@
 use std::{
-    collections::HashMap,
     fmt::{self, Write as _},
-    sync::{
-        Arc,
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Instant,
+    sync::Arc,
 };
 
 use tokio::sync::mpsc::{
     UnboundedReceiver,
-    UnboundedSender,
     unbounded_channel,
 };
 use tracing::{
@@ -28,125 +21,43 @@ use tracing_subscriber::{
 };
 use uuid::Uuid;
 
-use super::event::{Event, EventKind, TaskId};
+use super::{
+    app,
+    event::{Event, EventKind},
+    tuiobserver::TuiObserver,
+};
 use crate::{
-    core::log::{
-        DECIDE_SPAN,
-        LogEntry,
-        TASK_SPAN,
-        TRACE_TARGET,
-    },
+    core::log::{TASK_SPAN, TRACE_TARGET},
     runner::Observer,
 };
 
-/// A tracing layer that turns the spans the runner traces
-/// into [`Event`]s, and sends them to whoever watches the
-/// run. The entries logged on the run come from its
-/// [`WatchLayer::observer`], which the runner tells of
-/// them. Sending never waits, so a watcher that falls
-/// behind does not hold the run up.
-///
-/// It needs to see what [`WatchLayer::filter`] lets
-/// through.
-pub struct WatchLayer {
-    shared: Arc<Shared>,
-}
+/// It needs to see what [`TuiLayer::filter`] lets through.
+pub struct TuiLayer(Arc<TuiObserver>);
 
-/// What the layer and its observer share.
-struct Shared {
-    events:    UnboundedSender<Event>,
-    next_task: AtomicU64,
-    /// The task each running task's `key` is.
-    keys:      Mutex<HashMap<Uuid, TaskId>>,
-}
-
-impl Shared {
-    fn send(
-        &self,
-        kind: EventKind,
-    ) {
-        // Nobody watches any more: there is no one to tell.
-        let _ = self.events.send(Event {
-            at: Instant::now(),
-            kind,
-        });
-    }
-}
-
-impl WatchLayer {
+impl TuiLayer {
     /// The layer, and where its events arrive.
     pub fn new() -> (Self, UnboundedReceiver<Event>) {
         let (events, received) = unbounded_channel();
         (
-            WatchLayer {
-                shared: Arc::new(Shared {
-                    events,
-                    next_task: AtomicU64::new(0),
-                    keys: Mutex::new(HashMap::new()),
-                }),
-            },
+            TuiLayer(Arc::new(TuiObserver::new(events))),
             received,
         )
     }
 
-    /// The observer to give the runner, which sends what is
-    /// logged on the run where the layer's events go: after
-    /// the start of the task it is logged on, and before
-    /// the end of the decision it is logged by, as it is
-    /// told of it as it is logged.
     pub fn observer(&self) -> Arc<dyn Observer> {
-        Arc::new(WatchObserver(self.shared.clone()))
+        self.0.clone()
     }
 
-    /// What the layer needs to see: the spans the runner
-    /// traces, and warnings from anywhere.
     pub fn filter() -> Targets {
         Targets::new()
             .with_target(TRACE_TARGET, Level::INFO)
             .with_default(Level::WARN)
     }
-
-    fn send(
-        &self,
-        kind: EventKind,
-    ) {
-        self.shared.send(kind);
-    }
 }
 
-/// Sends each entry logged on the run as an [`Event`].
-struct WatchObserver(Arc<Shared>);
+struct TaskKey(Uuid);
 
-impl Observer for WatchObserver {
-    fn logged(
-        &self,
-        task: Uuid,
-        entry: &LogEntry,
-    ) {
-        let task =
-            self.0.keys.lock().unwrap().get(&task).copied();
-        // A task whose span the layer did not see is not
-        // watched.
-        if let Some(task) = task {
-            self.0.send(EventKind::Logged {
-                task,
-                entry: Box::new(entry.clone()),
-            });
-        }
-    }
-}
-
-/// What the layer keeps on the span of a task.
-struct TaskSpan(TaskId);
-
-/// What the layer keeps on the span of a controller
-/// deciding.
-struct DecideSpan {
-    task:       TaskId,
-    controller: String,
-}
-
-impl<S> Layer<S> for WatchLayer
+impl<S> Layer<S> for TuiLayer
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
@@ -157,7 +68,9 @@ where
         ctx: Context<'_, S>,
     ) {
         let metadata = attributes.metadata();
-        if metadata.target() != TRACE_TARGET {
+        if metadata.target() != TRACE_TARGET
+            || metadata.name() != TASK_SPAN
+        {
             return;
         }
         let Some(span) = ctx.span(id) else {
@@ -165,93 +78,11 @@ where
         };
         let mut fields = Fields::default();
         attributes.record(&mut fields);
-        // The nearest task above this span: the task it is
-        // in.
-        let parent =
-            span.scope().skip(1).find_map(|above| {
-                above
-                    .extensions()
-                    .get::<TaskSpan>()
-                    .map(|task| task.0)
-            });
-        match metadata.name() {
-            TASK_SPAN => {
-                let task = TaskId(
-                    self.shared
-                        .next_task
-                        .fetch_add(1, Ordering::Relaxed),
-                );
-                if let Some(key) =
-                    fields.take("key").and_then(|key| {
-                        key.parse::<Uuid>().ok()
-                    })
-                {
-                    self.shared
-                        .keys
-                        .lock()
-                        .unwrap()
-                        .insert(key, task);
-                }
-                span.extensions_mut()
-                    .insert(TaskSpan(task));
-                let action = fields
-                    .take("action")
-                    .and_then(|action| {
-                        action.parse::<Uuid>().ok()
-                    });
-                let name =
-                    fields.take("name").unwrap_or_default();
-                self.send(EventKind::TaskStarted {
-                    task,
-                    name,
-                    parent,
-                    action,
-                });
-            }
-            DECIDE_SPAN => {
-                let Some(task) = parent else {
-                    return;
-                };
-                let controller = fields
-                    .take("controller")
-                    .unwrap_or_default();
-                span.extensions_mut().insert(DecideSpan {
-                    task,
-                    controller: controller.clone(),
-                });
-                self.send(EventKind::DecideStarted {
-                    task,
-                    controller,
-                });
-            }
-            _ => {}
-        }
-    }
-
-    fn on_close(
-        &self,
-        id: Id,
-        ctx: Context<'_, S>,
-    ) {
-        let Some(span) = ctx.span(&id) else {
-            return;
-        };
-        let extensions = span.extensions();
-        if let Some(DecideSpan {
-            task,
-            controller,
-        }) = extensions.get::<DecideSpan>()
+        if let Some(key) = fields
+            .take("key")
+            .and_then(|key| key.parse::<Uuid>().ok())
         {
-            self.send(EventKind::DecideEnded {
-                task:       *task,
-                controller: controller.clone(),
-            });
-        } else if let Some(TaskSpan(task)) =
-            extensions.get::<TaskSpan>()
-        {
-            self.send(EventKind::TaskEnded {
-                task: *task,
-            });
+            span.extensions_mut().insert(TaskKey(key));
         }
     }
 
@@ -260,23 +91,27 @@ where
         event: &tracing::Event<'_>,
         ctx: Context<'_, S>,
     ) {
-        let metadata = event.metadata();
-        let task =
-            ctx.event_scope(event).and_then(|mut scope| {
+        if *event.metadata().level() > Level::WARN {
+            return;
+        }
+        let task = ctx
+            .event_scope(event)
+            .and_then(|mut scope| {
                 scope.find_map(|span| {
                     span.extensions()
-                        .get::<TaskSpan>()
-                        .map(|task| task.0)
+                        .get::<TaskKey>()
+                        .map(|key| key.0)
                 })
-            });
+            })
+            .and_then(|key| self.0.task(key));
         let mut fields = Fields::default();
         event.record(&mut fields);
-        if *metadata.level() <= Level::WARN {
-            self.send(EventKind::Warning {
-                task,
-                message: fields.message(),
-            });
-        }
+        let message = fields.message();
+        self.0.send(EventKind::Warning {
+            task,
+            message: message.clone(),
+        });
+        app::write_warning(message);
     }
 }
 

@@ -573,11 +573,17 @@ fn fixed_action_schema(more: Value) -> Value {
 }
 
 /// What the model is told when it is first asked to decide
-/// on `task`, with tool data written through `log`.
+/// on `task`, with tool data written through `log`: the
+/// task's log, if anything is in it, and then the task
+/// itself. In that order, so that tasks that inherit the
+/// same log start with the same text, which is then cached
+/// for all of them. For that to hold, nothing that tells
+/// one task from another can go before the log or in the
+/// text it is in.
 pub fn briefing(
     task: &Task,
     log: &LogEncoder<&JsonTools>,
-) -> Result<String, String> {
+) -> Result<Vec<Told>, String> {
     let settings = serde_json::to_string(&task.settings)
         .map_err(|error| error.to_string())?;
     let controllers: Vec<String> = task
@@ -602,21 +608,24 @@ pub fn briefing(
             },
         )
         .collect();
-    let mut briefing = format!(
-        "Task: {}\nGoal: {}\nSettings: {settings}\nControllers: {}",
-        task.name,
-        task.goal,
-        controllers.join(", ")
-    );
-    if let Some(history) = news(
+    let history = news(
         &task.log.entries,
         &HashSet::new(),
         &HashSet::new(),
         log,
-    )? {
-        briefing.push_str("\n\nThe task's log so far:\n");
-        briefing.push_str(&history);
+    )?;
+    let mut briefing = Vec::new();
+    if let Some(history) = history {
+        briefing.push(Told::Prefix(format!(
+            "The log so far of the task you decide on, which is described after it:\n{history}"
+        )));
     }
+    briefing.push(Told::Text(format!(
+        "Task: {}\nGoal: {}\nSettings: {settings}\nControllers: {}",
+        task.name,
+        task.goal,
+        controllers.join(", ")
+    )));
     Ok(briefing)
 }
 

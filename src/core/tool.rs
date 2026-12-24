@@ -4,9 +4,8 @@
 //! A tool has real types for what it takes, returns and
 //! reports. The runner only routes them, as [`ToolValue`]s
 //! it cannot look into. Whoever needs to turn tool data
-//! into or out of some representation, such as JSON for a
-//! controller or text for the TUI, defines its own view of
-//! a tool next to itself: nothing here names a format.
+//! into or out of some representation defines its own view
+//! of a tool next to itself: nothing here names a format.
 
 use std::{any::Any, fmt, sync::Arc};
 

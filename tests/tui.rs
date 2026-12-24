@@ -22,7 +22,7 @@ use holliday::{
         Phase,
         Run,
         TaskEnd,
-        WatchLayer,
+        TuiLayer,
     },
 };
 use serde_json::json;
@@ -43,10 +43,10 @@ fn received(
 #[tokio::test]
 async fn a_run_is_told_as_it_was_traced_subtasks_and_decisions_included()
  {
-    let (layer, mut events) = WatchLayer::new();
+    let (layer, mut events) = TuiLayer::new();
     let layer_observer = layer.observer();
     let subscriber = tracing_subscriber::registry()
-        .with(layer.with_filter(WatchLayer::filter()));
+        .with(layer.with_filter(TuiLayer::filter()));
     let _watched =
         tracing::subscriber::set_default(subscriber);
 
