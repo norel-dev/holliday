@@ -233,6 +233,26 @@
         }
       ]
     },
+    "HttpBodyFormat": {
+      "description": "How the body of a request is sent.",
+      "oneOf": [
+        {
+          "const": "json",
+          "description": "As JSON.",
+          "type": "string"
+        },
+        {
+          "const": "form",
+          "description": "As a URL-encoded form.",
+          "type": "string"
+        },
+        {
+          "const": "multipart",
+          "description": "As `multipart/form-data`, which can hold files.",
+          "type": "string"
+        }
+      ]
+    },
     "HttpMethod": {
       "enum": [
         "GET",
@@ -785,7 +805,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Calls one endpoint of an HTTP API, set up ahead of time\nwith its URL, headers and API key, so that a controller\ngives only the params and the JSON body. A response\nwhose status is not one of success fails the action, a\nredirect included, as none is followed. A request is\nnever sent again by itself.\n\nA `Tool` action that runs it gives it an `input` with:\n- `body`: The JSON body of the request, for a tool whose description says it takes one.\n- `params`: The params of the request, by name. The tool's description says which there are.",
+            "description": "Calls one endpoint of an HTTP API, set up ahead of time\nwith its URL, headers and API key, so that a controller\ngives only the params, the body and the files. A\nresponse whose status is not one of success fails the\naction, a redirect included, as none is followed. A\nrequest is never sent again by itself.\n\nA `Tool` action that runs it gives it an `input` with:\n- `body`: The JSON body of the request, for a tool whose description says it takes one.\n- `files`: The paths of the files to upload, by the name of the form field each is sent in, for a tool whose description says it takes files.\n- `params`: The params of the request, by name. The tool's description says which there are.",
             "properties": {
               "api_key_env": {
                 "default": null,
@@ -805,15 +825,32 @@
               },
               "body": {
                 "default": null,
-                "description": "What the JSON body of the request holds, which\ncontrollers are told, and must then give. Left out,\nthe tool takes no body.",
+                "description": "What the body of the request holds, which\ncontrollers are told, and must then give, as JSON.\nLeft out, the tool takes no body.",
                 "type": [
                   "string",
                   "null"
                 ]
               },
+              "body_format": {
+                "$ref": "#/$defs/HttpBodyFormat",
+                "default": "json",
+                "description": "How the body is sent: as `json`, as a URL-encoded\n`form`, or as a `multipart` form, which can hold\nfiles. In a form, each field of the body is a field\nof the form. Defaults to `json`."
+              },
               "description": {
                 "description": "What calling the endpoint does, which controllers\nare told.",
                 "type": "string"
+              },
+              "dir": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Root"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The directory the controller may upload files from,\nwhich needs the `multipart` body format. Left out,\nthe tool takes no files."
               },
               "headers": {
                 "additionalProperties": {
@@ -886,6 +923,13 @@
                     }
                   ],
                   "description": "The JSON body of the request, for a tool whose description says it takes one."
+                },
+                "files": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "The paths of the files to upload, by the name of the form field each is sent in, for a tool whose description says it takes files.",
+                  "type": "object"
                 },
                 "params": {
                   "additionalProperties": {

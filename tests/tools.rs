@@ -1348,6 +1348,22 @@ fn http_refuses_settings_that_make_no_endpoint() {
             "description = \"Calls.\"\nurl = \"BASE\"\napi_key_header = \"X-Api-Key\"",
             "`api_key_env`",
         ),
+        (
+            "description = \"Calls.\"\nurl = \"BASE\"\nmethod = \"POST\"\nbody = \"It.\"\ndir = \".\"",
+            "`body_format = \"multipart\"`",
+        ),
+        (
+            "description = \"Calls.\"\nurl = \"BASE\"\nmethod = \"POST\"\nbody_format = \"form\"",
+            "set `body`",
+        ),
+        (
+            "description = \"Calls.\"\nurl = \"BASE\"\nbody = \"It.\"\nbody_format = \"form\"",
+            "method GET",
+        ),
+        (
+            "description = \"Calls.\"\nurl = \"BASE\"\nmethod = \"POST\"\nbody_format = \"multipart\"\ndir = \".\"\nheaders = { content-type = \"multipart/form-data\" }",
+            "Content-Type",
+        ),
     ] {
         let error = http("https://example.com", settings)
             .unwrap_err();
@@ -1361,7 +1377,177 @@ fn http_tells_controllers_what_to_give_it() {
         Tool::description(
             &http("https://example.com", TICKET).unwrap()
         ),
-        "Changes a ticket.\n\nIts `params`, each optional:\n- `id`: The number of the ticket.\n- `notify`: Who to tell of it.\n\nIts JSON `body` (required): The fields to change, such as `title`."
+        "Changes a ticket.\n\nIts `params`, each optional:\n- `id`: The number of the ticket.\n- `notify`: Who to tell of it.\n\nIts JSON `body` (required): The fields to change, such as `title`.\n\nIt takes no `files`."
+    );
+
+    let description = Tool::description(
+        &http("https://example.com", &upload("shots"))
+            .unwrap(),
+    );
+    assert!(
+        description.contains(
+            "an object whose fields are sent as those of a form: The `ticket`."
+        ) && description.contains("files in the directory shots"),
+        "{description}"
+    );
+}
+
+/// The settings of a tool that uploads files from `dir`.
+fn upload(dir: &str) -> String {
+    format!(
+        "description = \"Attaches.\"\nmethod = \"POST\"\nurl = \"BASE/files\"\nbody = \"The `ticket`.\"\nbody_format = \"multipart\"\ndir = {dir:?}"
+    )
+}
+
+#[tokio::test]
+async fn http_uploads_files_in_a_multipart_form() {
+    let dir = Dir::new();
+    dir.write("shots/a.gif", "GIF89a and the rest");
+    dir.write("notes.txt", "some notes");
+    let (base, requests) =
+        serve_recording(response("200 OK", "", "")).await;
+    let tool =
+        http(&base, &upload(dir.0.to_str().unwrap()))
+            .unwrap();
+
+    run(
+        &tool,
+        json!({
+            "body": { "ticket": "42", "public": true, "tags": ["x"] },
+            "files": { "image": "shots/a.gif", "notes": "notes.txt" },
+        }),
+    )
+    .await
+    .unwrap();
+
+    let request = requests.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        request
+            .matches("content-type: multipart/form-data; boundary=")
+            .count(),
+        1,
+        "{request}"
+    );
+    let request = request.to_lowercase();
+    for part in [
+        "name=\"ticket\"\r\n\r\n42\r\n",
+        "name=\"public\"\r\n\r\ntrue\r\n",
+        "name=\"tags\"\r\n\r\n[\"x\"]\r\n",
+        "name=\"image\"; filename=\"a.gif\"\r\ncontent-type: image/gif\r\n\r\ngif89a and the rest\r\n",
+        "name=\"notes\"; filename=\"notes.txt\"\r\ncontent-type: application/octet-stream\r\n\r\nsome notes\r\n",
+    ] {
+        assert!(
+            request.contains(part),
+            "{part} is not in {request}"
+        );
+    }
+
+    // The format is the same without a file.
+    run(&tool, json!({ "body": { "ticket": "42" } }))
+        .await
+        .unwrap();
+    let request = requests.lock().unwrap().pop().unwrap();
+    assert!(
+        request.contains("multipart/form-data; boundary="),
+        "{request}"
+    );
+}
+
+#[tokio::test]
+async fn http_refuses_files_it_may_not_or_cannot_upload() {
+    let dir = Dir::new();
+    dir.write("secret.txt", "secret");
+    dir.write("shots/a.gif", "GIF89a");
+    std::os::unix::fs::symlink(
+        dir.0.join("secret.txt"),
+        dir.0.join("shots/link.gif"),
+    )
+    .unwrap();
+    // Too large, but without taking up the space.
+    std::fs::File::create(dir.0.join("shots/large.gif"))
+        .unwrap()
+        .set_len(25_000_000)
+        .unwrap();
+    let (base, requests) =
+        serve_recording(response("200 OK", "", "")).await;
+    let uploads = http(
+        &base,
+        &upload(dir.0.join("shots").to_str().unwrap()),
+    )
+    .unwrap();
+    let ticket = http(&base, TICKET).unwrap();
+
+    for (tool, input, why) in [
+        (
+            &uploads,
+            json!({ "body": {}, "files": { "f": "../secret.txt" } }),
+            "outside the directory",
+        ),
+        (
+            &uploads,
+            json!({ "body": {}, "files": { "f": "link.gif" } }),
+            "outside the directory",
+        ),
+        (
+            &uploads,
+            json!({ "body": {}, "files": { "f": "none.gif" } }),
+            "could not be read",
+        ),
+        (
+            &uploads,
+            json!({ "body": {}, "files": { "f": "." } }),
+            "is not a file",
+        ),
+        (
+            &uploads,
+            json!({ "body": {}, "files": { "f": "a.gif", "g": "large.gif" } }),
+            "too large",
+        ),
+        (&uploads, json!({ "body": {} }), "would be empty"),
+        (
+            &uploads,
+            json!({ "body": [1], "files": { "f": "a.gif" } }),
+            "must be an object",
+        ),
+        (
+            &ticket,
+            json!({ "body": {}, "files": { "f": "a.gif" } }),
+            "takes no `files`",
+        ),
+    ] {
+        let error = run(tool, input).await.unwrap_err();
+        assert!(error.contains(why), "{why}: {error}");
+    }
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn http_sends_a_url_encoded_form() {
+    let (base, requests) =
+        serve_recording(response("200 OK", "", "")).await;
+    let tool = http(
+        &base,
+        "description = \"Pays.\"\nmethod = \"POST\"\nurl = \"BASE/pay\"\nbody = \"The `amount`.\"\nbody_format = \"form\"",
+    )
+    .unwrap();
+
+    run(
+        &tool,
+        json!({ "body": { "amount": 5, "note": "a&b c" } }),
+    )
+    .await
+    .unwrap();
+
+    let request = requests.lock().unwrap().pop().unwrap();
+    assert!(
+        request.contains(
+            "content-type: application/x-www-form-urlencoded\r\n"
+        ),
+        "{request}"
+    );
+    assert!(
+        request.ends_with("\r\n\r\namount=5&note=a%26b+c"),
+        "{request}"
     );
 }
 
