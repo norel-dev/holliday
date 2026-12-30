@@ -17,6 +17,13 @@ use super::summary::{
 use crate::{
     core::tool::{Tool, ToolValue},
     tools::{
+        command::{
+            CommandProgress,
+            CommandTool,
+            CommandToolInput,
+            CommandToolOutput,
+            GivenFlag,
+        },
         edit::{EditTool, EditToolInput, EditToolOutput},
         fetch::{
             FetchTool,
@@ -278,6 +285,81 @@ fn pretty<I: serde::Serialize>(input: &I) -> String {
     serde_json::to_string_pretty(input).unwrap_or_default()
 }
 
+/// The output a process wrote, and its exit code.
+fn exited(
+    output: &str,
+    exit_code: Option<i32>,
+    fold: Fold,
+) -> Body {
+    let mut body =
+        lines(output, LineStyle::Plain, fold.keep(4), true);
+    body.status = Some(match exit_code {
+        Some(code) => format!("exit {code}"),
+        None => String::from("stopped by a signal"),
+    });
+    if output.is_empty() {
+        body.lines.push(Line {
+            text:  String::from("(no output)"),
+            style: LineStyle::Note,
+        });
+    }
+    body
+}
+
+impl Typed for CommandTool {
+    /// The flags and arguments it is given: `size=10
+    /// verbose --all`.
+    fn typed_argument(input: &CommandToolInput) -> String {
+        let given: Vec<String> = input
+            .flags
+            .iter()
+            .map(
+                |GivenFlag {
+                     name,
+                     value,
+                 }| {
+                    match value {
+                        Some(value) => {
+                            format!("{name}={value}")
+                        }
+                        None => name.clone(),
+                    }
+                },
+            )
+            .chain(input.args.iter().cloned())
+            .collect();
+        one_line(&given.join(" "))
+    }
+
+    fn typed_input(input: &CommandToolInput) -> String {
+        pretty(input)
+    }
+
+    /// What it wrote to stdout, then to stderr, and its
+    /// exit code.
+    fn typed_result(
+        _input: &CommandToolInput,
+        output: &CommandToolOutput,
+        fold: Fold,
+    ) -> Body {
+        let mut text = output.stdout.clone();
+        if !text.is_empty()
+            && !text.ends_with('\n')
+            && !output.stderr.is_empty()
+        {
+            text.push('\n');
+        }
+        text.push_str(&output.stderr);
+        exited(&text, output.exit_code, fold)
+    }
+
+    fn typed_progress(
+        progress: &CommandProgress
+    ) -> Reported {
+        Reported::Output(progress.output.clone())
+    }
+}
+
 impl Typed for ShellTool {
     fn typed_argument(input: &ShellToolInput) -> String {
         one_line(&input.command)
@@ -293,23 +375,7 @@ impl Typed for ShellTool {
         output: &ShellToolOutput,
         fold: Fold,
     ) -> Body {
-        let mut body = lines(
-            &output.output,
-            LineStyle::Plain,
-            fold.keep(4),
-            true,
-        );
-        body.status = Some(match output.exit_code {
-            Some(code) => format!("exit {code}"),
-            None => String::from("stopped by a signal"),
-        });
-        if output.output.is_empty() {
-            body.lines.push(Line {
-                text:  String::from("(no output)"),
-                style: LineStyle::Note,
-            });
-        }
-        body
+        exited(&output.output, output.exit_code, fold)
     }
 
     fn typed_progress(

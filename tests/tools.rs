@@ -17,6 +17,7 @@ use holliday::{
         ToolValue,
     },
     tools::{
+        command::CommandTool,
         edit::EditTool,
         fetch::FetchTool,
         read::ReadTool,
@@ -465,6 +466,350 @@ async fn shell_reports_output_while_the_command_runs() {
 }
 
 // ---------------------------------------------------------------------------
+// Command
+// ---------------------------------------------------------------------------
+
+fn command(settings: Value) -> Result<CommandTool, String> {
+    serde_json::from_value(settings)
+        .map_err(|error| error.to_string())
+}
+
+/// A command that runs `script`, whose `$@` is what the
+/// flags add.
+fn sh(
+    script: &str,
+    flags: Value,
+) -> CommandTool {
+    command(json!({
+        "description": "Runs a script.",
+        "binary": "sh",
+        "args": ["-c", script, "secret"],
+        "flags": flags,
+    }))
+    .unwrap()
+}
+
+/// Prints each argument on a line of its own.
+const PRINT: &str = "printf '[%s]\\n' \"$@\"";
+
+#[tokio::test]
+async fn command_passes_flags_in_the_order_of_the_config() {
+    let tool = sh(
+        PRINT,
+        json!([
+            { "name": "range", "description": "", "args": ["--range", "{}-{}"] },
+            { "name": "loud", "description": "", "args": ["--loud"], "optional": true },
+            { "name": "body", "description": "", "args": ["{}"], "optional": true },
+        ]),
+    );
+
+    // A value is one argument, which no shell reads.
+    let input = json!({ "flags": [
+        { "name": "body", "value": "$(id) 'x'; ls" },
+        { "name": "loud" },
+        { "name": "range", "value": "-1" },
+    ] });
+    assert_eq!(
+        run(&tool, input).await.unwrap(),
+        json!({
+            "exit_code": 0,
+            "stdout": "[--range]\n[-1--1]\n[--loud]\n[$(id) 'x'; ls]\n",
+            "stderr": "",
+            "truncated": false,
+        })
+    );
+    let input = json!({ "flags": [{ "name": "range", "value": "" }] });
+    let output = run(&tool, input).await.unwrap();
+    assert_eq!(output["stdout"], "[--range]\n[-]\n");
+}
+
+#[tokio::test]
+async fn command_uses_the_default_of_a_flag_given_no_value()
+{
+    let tool = sh(
+        PRINT,
+        json!([
+            { "name": "size", "description": "", "args": ["--size={}"], "default": "10" },
+            { "name": "wait", "description": "", "args": ["--wait={}"], "default": "5", "optional": true },
+        ]),
+    );
+    for (flags, printed) in [
+        // Only an optional flag is left out with its
+        // default.
+        (json!([]), "[--size=10]\n"),
+        (
+            json!([{ "name": "size" }, { "name": "wait" }]),
+            "[--size=10]\n[--wait=5]\n",
+        ),
+        (
+            json!([{ "name": "size", "value": "1" }, { "name": "wait", "value": "2" }]),
+            "[--size=1]\n[--wait=2]\n",
+        ),
+    ] {
+        let output = run(&tool, json!({ "flags": flags }))
+            .await
+            .unwrap();
+        assert_eq!(output["stdout"], printed);
+    }
+}
+
+#[tokio::test]
+async fn command_takes_extra_args_only_if_allowed() {
+    let settings = |allowed: bool| {
+        json!({
+            "description": "Prints.",
+            "binary": "sh",
+            "args": ["-c", PRINT, "sh", "fixed"],
+            "flags": [{ "name": "loud", "description": "", "args": ["--loud"], "optional": true }],
+            "allow_extra_args": allowed,
+        })
+    };
+    let input = json!({ "args": ["-n", "a b", "-n"], "flags": [{ "name": "loud" }] });
+
+    let tool = command(settings(true)).unwrap();
+    assert!(Tool::description(&tool).contains("`args`"));
+    let output = run(&tool, input.clone()).await.unwrap();
+    assert_eq!(
+        output["stdout"],
+        "[fixed]\n[--loud]\n[-n]\n[a b]\n[-n]\n"
+    );
+
+    let tool = command(settings(false)).unwrap();
+    assert!(!Tool::description(&tool).contains("`args`"));
+    let error = run(&tool, input).await.unwrap_err();
+    assert!(error.contains("takes no `args`"), "{error}");
+}
+
+#[tokio::test]
+async fn command_refuses_flags_it_does_not_take() {
+    let tool = sh(
+        PRINT,
+        json!([
+            { "name": "path", "description": "Where.", "args": ["{}"] },
+            { "name": "size", "description": "How big.", "args": ["{}"], "default": "10" },
+            { "name": "loud", "description": "Louder.", "args": ["--loud"], "optional": true },
+        ]),
+    );
+    let path = json!({ "name": "path", "value": "a" });
+    for (flags, why) in [
+        (
+            json!([path, { "name": "output" }]),
+            "no flag \"output\"",
+        ),
+        (json!([path, path]), "more than once"),
+        (json!([]), "\"path\" must be given a value"),
+        (
+            json!([{ "name": "path" }]),
+            "\"path\" must be given a value",
+        ),
+        (
+            json!([path, { "name": "loud", "value": "yes" }]),
+            "takes no value",
+        ),
+        (
+            json!([{ "name": "path", "value": "-o" }]),
+            "cannot start with `-`",
+        ),
+    ] {
+        let error = run(&tool, json!({ "flags": flags }))
+            .await
+            .unwrap_err();
+        assert!(error.contains(why), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+    }
+
+    let description = Tool::description(&tool);
+    for flag in [
+        "- `path` (always passed, must be given a value): Where.",
+        "- `size` (always passed, its value defaults to \"10\"): How big.",
+        "- `loud` (optional, takes no value): Louder.",
+    ] {
+        assert!(
+            description.contains(flag),
+            "{description}"
+        );
+    }
+    assert!(
+        !description.contains("secret"),
+        "{description}"
+    );
+}
+
+#[test]
+fn command_refuses_settings_that_make_no_sense() {
+    let with = |flags: Value| json!({ "description": "Runs.", "binary": "true", "flags": flags });
+    let flag = json!({ "name": "a", "description": "", "args": ["{}"] });
+    for (settings, why) in [
+        (
+            json!({ "description": " ", "binary": "true" }),
+            "`description` is empty",
+        ),
+        (
+            json!({ "description": "Runs.", "binary": "" }),
+            "`binary` is empty",
+        ),
+        (with(json!([flag, flag])), "two flags named"),
+        (
+            with(
+                json!([{ "name": "a", "description": "", "args": [] }]),
+            ),
+            "has no `args`",
+        ),
+        (
+            with(
+                json!([{ "name": "a", "description": "", "args": ["-a"] }]),
+            ),
+            "nothing to choose",
+        ),
+        (
+            with(
+                json!([{ "name": "a", "description": "", "args": ["-a"], "optional": true, "default": "b" }]),
+            ),
+            "has a `default`",
+        ),
+    ] {
+        let error = command(settings).unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn command_gives_its_exit_code_or_fails_by_it() {
+    let output = run(
+        &sh("echo out; echo err >&2; exit 3", json!([])),
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        output,
+        json!({ "exit_code": 3, "stdout": "out\n", "stderr": "err\n", "truncated": false })
+    );
+
+    let tool = command(json!({
+        "description": "Fails.",
+        "binary": "sh",
+        "args": ["-c", "echo err >&2; exit 3"],
+        "fail_on_nonzero_exit": true,
+    }))
+    .unwrap();
+    let error = run(&tool, json!({})).await.unwrap_err();
+    assert!(error.contains("exited with 3"), "{error}");
+    assert!(error.contains("err"), "{error}");
+
+    let tool = command(json!({ "description": "Is not there.", "binary": "no-such-binary", "args": ["secret"] })).unwrap();
+    let error = run(&tool, json!({})).await.unwrap_err();
+    assert!(
+        error.contains(
+            "no-such-binary could not be started"
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("secret"), "{error}");
+}
+
+#[tokio::test]
+async fn command_that_takes_too_long_is_stopped_with_what_it_started()
+ {
+    let dir = Dir::new();
+    let left = dir.0.join("left");
+    let script = format!(
+        "(sleep 2; touch '{}') & echo started; wait",
+        left.display()
+    );
+
+    let tool = command(json!({
+        "description": "Takes too long.",
+        "binary": "sh",
+        "args": ["-c", script],
+        "timeout_secs": 1,
+    }))
+    .unwrap();
+    let error = run(&tool, json!({})).await.unwrap_err();
+    assert!(
+        error.contains("did not finish within 1 seconds"),
+        "{error}"
+    );
+    assert!(error.contains("started"), "{error}");
+
+    tokio::time::sleep(std::time::Duration::from_millis(
+        1500,
+    ))
+    .await;
+    assert!(
+        !left.exists(),
+        "what it started should be stopped too"
+    );
+}
+
+#[tokio::test]
+async fn command_leaves_out_the_middle_of_long_output() {
+    let tool = command(json!({
+        "description": "Writes a lot.",
+        "binary": "sh",
+        "args": ["-c", "printf 0123456789; printf abcdefghij >&2"],
+        "max_output_bytes": 4,
+    }))
+    .unwrap();
+    let output = run(&tool, json!({})).await.unwrap();
+    assert_eq!(output["truncated"], true);
+    for (stream, start, end) in [
+        ("stdout", "01\n", "\n89"),
+        ("stderr", "ab\n", "\nij"),
+    ] {
+        let text = output[stream].as_str().unwrap();
+        assert!(
+            text.starts_with(start) && text.ends_with(end),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn command_that_is_quiet_says_it_is_running() {
+    let reports = Reports::default();
+    run_reporting(
+        &sh("sleep 1.5", json!([])),
+        json!({}),
+        &reports,
+    )
+    .await
+    .unwrap();
+    let reports = reports.0.lock().unwrap();
+    assert!(
+        matches!(reports.as_slice(), [None]),
+        "{reports:?}"
+    );
+}
+
+#[tokio::test]
+async fn command_reports_output_while_it_runs() {
+    let tool = command(json!({
+        "description": "Takes a while.",
+        "binary": "sh",
+        "args": ["-c", "echo early; sleep 1.5; echo late"],
+    }))
+    .unwrap();
+    let reports = Reports::default();
+    let output = run_reporting(&tool, json!({}), &reports)
+        .await
+        .unwrap();
+
+    assert_eq!(output["stdout"], "early\nlate\n");
+    let reported: Vec<Value> = reports
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|report| {
+            tool.encode_progress(report.as_ref().unwrap())
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(reported, [json!({ "output": "early\n" })]);
+}
+
+// ---------------------------------------------------------------------------
 // Fetch
 // ---------------------------------------------------------------------------
 
@@ -615,7 +960,8 @@ async fn a_skill_says_what_it_is_for_and_gives_its_instructions()
 #[test]
 fn every_tool_takes_an_object_a_controller_can_fill_in() {
     let dir = Dir::new();
-    let tools: [(&str, Box<dyn Runs>); 6] = [
+    let tools: [(&str, Box<dyn Runs>); 7] = [
+        ("command", Box::new(sh("true", json!([])))),
         (
             "read",
             Box::new(ReadTool {
