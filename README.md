@@ -142,6 +142,29 @@ allowed_hosts = ["docs.rs", "doc.rust-lang.org"]
 max_bytes = 100000
 ```
 
+###### HTTP
+Calls one endpoint of an API, whose URL and API key are fixed in the config. The controller only gives the params, which are sent
+in the query string, and the JSON body. A response that is not a success fails the action.
+```toml
+[tools.create_ticket]
+type = "http"
+description = "Creates a ticket."
+method = "POST"
+url = "https://api.example.com/tickets"
+# Sent as `Authorization: Bearer <key>`, or as it is in the header that
+# `api_key_header` names. Controllers are not shown it, but a `shell` or
+# `command` tool runs with holliday's environment, and may give it away.
+api_key_env = "TICKETS_API_KEY"
+# What the controller is told of the body, which it must give. Leave out to take none.
+body = "An object with the `title` of the ticket and its `text`, in markdown."
+timeout_secs = 30
+max_bytes = 100000
+
+# The params the controller may give, and what it is told of each.
+[tools.create_ticket.params]
+notify = "The email of someone to notify."
+```
+
 ###### Shell
 Runs any command in a bash session, which is kept from one command to the next.
 ```toml

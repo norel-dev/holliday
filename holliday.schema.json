@@ -233,6 +233,16 @@
         }
       ]
     },
+    "HttpMethod": {
+      "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE"
+      ],
+      "type": "string"
+    },
     "Participant": {
       "anyOf": [
         {
@@ -775,6 +785,121 @@
           },
           {
             "additionalProperties": false,
+            "description": "Calls one endpoint of an HTTP API, set up ahead of time\nwith its URL, headers and API key, so that a controller\ngives only the params and the JSON body. A response\nwhose status is not one of success fails the action, a\nredirect included, as none is followed. A request is\nnever sent again by itself.\n\nA `Tool` action that runs it gives it an `input` with:\n- `body`: The JSON body of the request, for a tool whose description says it takes one.\n- `params`: The params of the request, by name. The tool's description says which there are.",
+            "properties": {
+              "api_key_env": {
+                "default": null,
+                "description": "The environment variable the API key is read from.\nLeave out for an endpoint that needs no key.\nControllers are not told the key.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "api_key_header": {
+                "default": null,
+                "description": "The header the API key is sent in, as it is. Left\nout, it is sent as `Authorization: Bearer <key>`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "body": {
+                "default": null,
+                "description": "What the JSON body of the request holds, which\ncontrollers are told, and must then give. Left out,\nthe tool takes no body.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "description": "What calling the endpoint does, which controllers\nare told.",
+                "type": "string"
+              },
+              "headers": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Headers sent with every request, as they are\nwritten here. Keep secrets out of them: use\n`api_key_env`.",
+                "type": "object"
+              },
+              "max_bytes": {
+                "default": 100000,
+                "description": "The most bytes of a response body that are read.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "method": {
+                "$ref": "#/$defs/HttpMethod",
+                "default": "GET",
+                "description": "The method of the request. Defaults to `GET`."
+              },
+              "params": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "The params the controller may give, each with what\nit is, which controllers are told. They are sent in\nthe query string.",
+                "type": "object"
+              },
+              "timeout_secs": {
+                "default": 30,
+                "description": "How many seconds a request may take.",
+                "format": "uint64",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "type": {
+                "const": "http"
+              },
+              "url": {
+                "description": "The http or https URL of the endpoint.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "description",
+              "url",
+              "type"
+            ],
+            "type": "object",
+            "x-input": {
+              "additionalProperties": false,
+              "properties": {
+                "body": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "additionalProperties": true,
+                          "type": "object"
+                        },
+                        {
+                          "items": true,
+                          "type": "array"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "The JSON body of the request, for a tool whose description says it takes one."
+                },
+                "params": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "The params of the request, by name. The tool's description says which there are.",
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            }
+          },
+          {
+            "additionalProperties": false,
             "description": "Reads text files in its directory, giving their lines\nwith their line numbers. A path that leads outside the\ndirectory, through a symlink included, is refused.\n\nA `Tool` action that runs it gives it an `input` with:\n- `path` (required): The file to read, relative to the tool's directory.\n- `limit`: The most lines to read. Defaults to 2000.\n- `offset`: The line to start reading at, from 1. Defaults to the first line.",
             "properties": {
               "dir": {
@@ -959,6 +1084,7 @@
               "command",
               "edit",
               "fetch",
+              "http",
               "read",
               "search",
               "shell",
