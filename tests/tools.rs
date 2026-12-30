@@ -17,6 +17,7 @@ use holliday::{
         Tool,
         ToolValue,
     },
+    image::MAX_BYTES,
     tools::{
         command::CommandTool,
         edit::EditTool,
@@ -242,6 +243,68 @@ async fn read_gives_a_part_of_a_file_and_where_to_read_on()
         output,
         json!({ "content": "2\ttwo\n3\tthree\n", "total_lines": 4, "next_offset": 4 })
     );
+}
+
+#[tokio::test]
+async fn read_gives_the_path_of_an_image() {
+    let dir = Dir::new();
+    let tool = ReadTool {
+        dir: dir.root(),
+    };
+    let images: [(&str, &[u8]); 5] = [
+        ("a.png", b"\x89PNG\r\n\x1a\n...."),
+        ("b.jpg", b"\xff\xd8\xff\xe0"),
+        ("c.gif", b"GIF89a"),
+        ("d.webp", b"RIFF\x04\0\0\0WEBP"),
+        // What it is named does not matter.
+        ("e.txt", b"GIF87a"),
+    ];
+    for (name, bytes) in images {
+        std::fs::write(dir.0.join(name), bytes).unwrap();
+
+        let output = run(&tool, json!({ "path": name }))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            output,
+            json!({ "content": "", "total_lines": 0, "next_offset": null, "image": dir.0.join(name) })
+        );
+    }
+
+    dir.write("not.png", "just text\n");
+    let output = run(&tool, json!({ "path": "not.png" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        output,
+        json!({ "content": "1\tjust text\n", "total_lines": 1, "next_offset": null })
+    );
+}
+
+#[tokio::test]
+async fn read_refuses_an_image_that_is_too_large() {
+    let dir = Dir::new();
+    let path = dir.0.join("large.png");
+    std::fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+    let file = std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let tool = ReadTool {
+        dir: dir.root(),
+    };
+
+    file.set_len(MAX_BYTES).unwrap();
+    run(&tool, json!({ "path": "large.png" }))
+        .await
+        .unwrap();
+    file.set_len(MAX_BYTES + 1).unwrap();
+    let error = run(&tool, json!({ "path": "large.png" }))
+        .await
+        .unwrap_err();
+
+    assert!(error.contains("too large"), "{error}");
 }
 
 // ---------------------------------------------------------------------------

@@ -900,7 +900,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Reads text files in its directory, giving their lines\nwith their line numbers. A path that leads outside the\ndirectory, through a symlink included, is refused.\n\nA `Tool` action that runs it gives it an `input` with:\n- `path` (required): The file to read, relative to the tool's directory.\n- `limit`: The most lines to read. Defaults to 2000.\n- `offset`: The line to start reading at, from 1. Defaults to the first line.",
+            "description": "Reads text files in its directory, giving their lines\nwith their line numbers, and opens images (PNG, JPEG,\nGIF and WebP) for the model to look at. A path that\nleads outside the directory, through a symlink included,\nis refused.\n\nA `Tool` action that runs it gives it an `input` with:\n- `path` (required): The file to read, relative to the tool's directory.\n- `limit`: The most lines to read. Defaults to 2000.\n- `offset`: The line to start reading at, from 1. Defaults to the first line.",
             "properties": {
               "dir": {
                 "$ref": "#/$defs/Root",

@@ -109,7 +109,9 @@ Run `holliday explain tools.{type}` for everything a tool takes.
 
 ##### Supported Tools:
 ###### Read
-Reads text files inside `dir`.
+Reads text files inside `dir`, and opens images (PNG, JPEG, GIF and WebP) for the model to look at.
+
+Images can have at most 7.5 MB, and need a model that takes images. They are not resized, so a provider may refuse one whose dimensions are too large: Claude takes at most 8000 pixels per side, and less once a request has more than 20 images. Only the controller that read an image sees it: logs and other controllers get its path.
 ```toml
 [tools.read_code]
 type = "read"

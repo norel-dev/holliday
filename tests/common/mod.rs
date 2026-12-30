@@ -55,7 +55,12 @@ use holliday::{
         },
     },
     runner::{ConfiguredController, RunError, Runner},
-    tools::{edit::EditTool, root::Root, shell::ShellTool},
+    tools::{
+        edit::EditTool,
+        read::ReadTool,
+        root::Root,
+        shell::ShellTool,
+    },
 };
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Semaphore};
@@ -385,8 +390,19 @@ pub fn views() -> JsonTools {
                 dir: Root("/".into()),
             }) as Arc<dyn JsonTool>,
         ),
+        (
+            String::from("read"),
+            Arc::new(ReadTool {
+                dir: Root("/".into()),
+            }) as Arc<dyn JsonTool>,
+        ),
     ])
 }
+
+/// The first bytes of a PNG, which is all that is looked
+/// at, and those bytes in base64.
+pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+pub const PNG_BASE64: &str = "iVBORw0KGgpyZXN0";
 
 // ---------------------------------------------------------------------------
 // Building tasks, runners and decisions

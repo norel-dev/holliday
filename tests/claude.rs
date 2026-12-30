@@ -9,6 +9,8 @@ use std::{
 };
 
 use common::{
+    PNG,
+    PNG_BASE64,
     api::{Answer, ok, serve},
     decided,
     end,
@@ -42,7 +44,8 @@ use holliday::{
         task::{Participant, Task},
     },
     runner::{ConfiguredController, Runner},
-    tools::shell::ShellTool,
+    serial::log::LogEncoder,
+    tools::{read::ReadTool, root::Root, shell::ShellTool},
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -664,4 +667,60 @@ async fn an_idle_conversation_has_its_cache_kept_warm_and_billed_to_its_next_dec
     let after_decision = count_requests(&requests);
     wait_for(std::time::Duration::from_millis(1500)).await;
     assert_eq!(count_requests(&requests), after_decision);
+}
+
+/// The image is sent to the model, while the log, as it is
+/// exported, only has its path.
+#[tokio::test]
+async fn an_image_that_was_read_is_sent_to_the_model() {
+    let dir = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("holliday-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("shot.png"), PNG).unwrap();
+    let (base_url, requests) = serve(vec![
+        ok(reply(json!([tool_use("toolu_1", "read", json!({ "purpose": "look", "input": { "path": "shot.png" } }))]))),
+        ok(reply(json!([tool_use("toolu_2", "complete", json!({ "report": "seen" }))]))),
+    ])
+    .await;
+    let runner = Runner::new(
+        [(
+            String::from("main"),
+            ConfiguredController::new(Box::new(
+                controller(&base_url),
+            )),
+        )]
+        .into(),
+        [(
+            String::from("read"),
+            erased(ReadTool {
+                dir: Root(dir.clone()),
+            }),
+        )]
+        .into(),
+    );
+    let mut task = greet();
+    task.settings.tools_allowed =
+        HashSet::from([String::from("read")]);
+
+    let log = Arc::new(runner).run(task).await.unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let requests = requests.lock().unwrap();
+    let result = &requests[1]["messages"][2]["content"][0];
+    assert_eq!(result["type"], "tool_result");
+    assert_eq!(result["is_error"], false);
+    assert_eq!(result["content"][0]["type"], "text");
+    assert_eq!(
+        result["content"][1],
+        json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": PNG_BASE64 } })
+    );
+
+    let views = views();
+    let encoder = LogEncoder::new(&views, &log);
+    let logged =
+        serde_json::to_string(&encoder.log(&log).unwrap())
+            .unwrap();
+    assert!(logged.contains("shot.png"));
+    assert!(!logged.contains(PNG_BASE64));
 }

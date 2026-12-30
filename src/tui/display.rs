@@ -410,6 +410,12 @@ impl Typed for ReadTool {
         output: &ReadToolOutput,
         fold: Fold,
     ) -> Body {
+        if output.image.is_some() {
+            return Body {
+                status: Some(String::from("read an image")),
+                ..Body::default()
+            };
+        }
         let mut body = lines(
             &output.content,
             LineStyle::Plain,
