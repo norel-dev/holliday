@@ -20,23 +20,28 @@ use reqwest::{
         HeaderValue,
         LOCATION,
     },
+    multipart::{Form, Part},
     redirect::Policy,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tokio::time::timeout;
+use tokio::{fs::File, io::AsyncReadExt, time::timeout};
 
-use super::process::REPORT_EVERY;
+use super::{process::REPORT_EVERY, root::Root};
 use crate::{
     core::tool::{Progress, Tool},
     http::{describe, read_up_to},
+    image,
 };
 
 /// Sent unless the config's headers say otherwise, as some
 /// APIs refuse a request without one.
 const USER_AGENT: &str =
     concat!("holliday/", env!("CARGO_PKG_VERSION"));
+/// The most bytes the files of one request can have
+/// together, as they are held in memory.
+const MAX_UPLOAD_BYTES: u64 = 25_000_000;
 
 #[derive(
     Serialize,
@@ -64,6 +69,15 @@ pub struct HttpToolInput {
         skip_serializing_if = "Option::is_none"
     )]
     pub body:   Option<HttpBody>,
+    // Only the paths, so that no log holds a file.
+    #[schemars(
+        description = "The paths of the files to upload, by the name of the form field each is sent in, for a tool whose description says it takes files."
+    )]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub files:  BTreeMap<String, String>,
 }
 
 // Not any JSON value, so that a body written as a string by
@@ -123,6 +137,29 @@ impl From<HttpMethod> for reqwest::Method {
     }
 }
 
+/// How the body of a request is sent.
+#[derive(
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Debug,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum HttpBodyFormat {
+    /// As JSON.
+    #[default]
+    Json,
+    /// As a URL-encoded form.
+    Form,
+    /// As `multipart/form-data`, which can hold files.
+    Multipart,
+}
+
 /// What a config writes to set up an endpoint.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -140,11 +177,22 @@ pub struct HttpToolSettings {
     /// the query string.
     #[serde(default)]
     pub params:         BTreeMap<String, String>,
-    /// What the JSON body of the request holds, which
-    /// controllers are told, and must then give. Left out,
-    /// the tool takes no body.
+    /// What the body of the request holds, which
+    /// controllers are told, and must then give, as JSON.
+    /// Left out, the tool takes no body.
     #[serde(default)]
     pub body:           Option<String>,
+    /// How the body is sent: as `json`, as a URL-encoded
+    /// `form`, or as a `multipart` form, which can hold
+    /// files. In a form, each field of the body is a field
+    /// of the form. Defaults to `json`.
+    #[serde(default)]
+    pub body_format:    HttpBodyFormat,
+    /// The directory the controller may upload files from,
+    /// which needs the `multipart` body format. Left out,
+    /// the tool takes no files.
+    #[serde(default)]
+    pub dir:            Option<Root>,
     /// Headers sent with every request, as they are
     /// written here. Keep secrets out of them: use
     /// `api_key_env`.
@@ -175,10 +223,10 @@ fn default_max_bytes() -> usize { 100_000 }
 
 /// Calls one endpoint of an HTTP API, set up ahead of time
 /// with its URL, headers and API key, so that a controller
-/// gives only the params and the JSON body. A response
-/// whose status is not one of success fails the action, a
-/// redirect included, as none is followed. A request is
-/// never sent again by itself.
+/// gives only the params, the body and the files. A
+/// response whose status is not one of success fails the
+/// action, a redirect included, as none is followed. A
+/// request is never sent again by itself.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(try_from = "HttpToolSettings")]
 pub struct HttpTool {
@@ -232,6 +280,7 @@ impl TryFrom<HttpToolSettings> for HttpTool {
                 })?;
             headers.insert(header_name(name)?, value);
         }
+        check_body_format(&settings, &headers)?;
         let api_key_header = settings
             .api_key_header
             .as_deref()
@@ -298,6 +347,39 @@ impl HttpTool {
             headers.insert(name, value);
         }
         Ok(headers)
+    }
+
+    /// The multipart form that holds the fields of `body`
+    /// and the files.
+    async fn multipart(
+        &self,
+        body: Option<&HttpBody>,
+        files: &BTreeMap<String, String>,
+    ) -> Result<Form, String> {
+        let fields = match body {
+            Some(body) => form_fields(body)?,
+            None => Vec::new(),
+        };
+        if fields.is_empty() && files.is_empty() {
+            return Err(String::from(
+                "The form would be empty: give it a field or a file.",
+            ));
+        }
+
+        let mut form = Form::new();
+        for (name, value) in fields {
+            form = form.text(name, value);
+        }
+        let mut left = MAX_UPLOAD_BYTES;
+        if let Some(dir) = &self.settings.dir {
+            for (name, path) in files {
+                let (part, bytes) =
+                    file_part(dir, path, left).await?;
+                left -= bytes;
+                form = form.part(name.clone(), part);
+            }
+        }
+        Ok(form)
     }
 
     /// Sends the request, and reads what the endpoint
@@ -384,14 +466,31 @@ impl Tool for HttpTool {
         }
         match &self.settings.body {
             Some(body) => {
+                let kind = match self.settings.body_format {
+                    HttpBodyFormat::Json => {
+                        "JSON `body` (required)"
+                    }
+                    HttpBodyFormat::Form
+                    | HttpBodyFormat::Multipart => {
+                        "`body` (required), an object whose fields are sent as those of a form"
+                    }
+                };
                 description.push_str(&format!(
-                    "\n\nIts JSON `body` (required): {body}"
+                    "\n\nIts {kind}: {body}"
                 ))
             }
             None => {
                 description
                     .push_str("\n\nIt takes no `body`.")
             }
+        }
+        match &self.settings.dir {
+            Some(dir) => description.push_str(&format!(
+                "\n\nIts `files`, by the name of their form field: paths of files in the directory {}, which are uploaded.",
+                dir.0.display()
+            )),
+            None => description
+                .push_str("\n\nIt takes no `files`."),
         }
         description
     }
@@ -414,6 +513,13 @@ impl Tool for HttpTool {
             }
             _ => {}
         }
+        if self.settings.dir.is_none()
+            && !input.files.is_empty()
+        {
+            return Err(String::from(
+                "This tool takes no `files`.",
+            ));
+        }
         let url = self.url(&input.params)?;
         let headers = self.headers()?;
 
@@ -435,8 +541,23 @@ impl Tool for HttpTool {
         let mut request = client
             .request(self.settings.method.into(), url)
             .headers(headers);
-        if let Some(body) = &input.body {
-            request = request.json(body);
+        if self.settings.body_format
+            == HttpBodyFormat::Multipart
+        {
+            request = request.multipart(
+                self.multipart(
+                    input.body.as_ref(),
+                    &input.files,
+                )
+                .await?,
+            );
+        } else if let Some(body) = &input.body {
+            request = match self.settings.body_format {
+                HttpBodyFormat::Form => {
+                    request.form(&form_fields(body)?)
+                }
+                _ => request.json(body),
+            };
         } else if matches!(
             self.settings.method,
             HttpMethod::Post
@@ -459,6 +580,119 @@ impl Tool for HttpTool {
             }
         }
     }
+}
+
+/// Refuses a body format that does not go with the other
+/// settings.
+fn check_body_format(
+    settings: &HttpToolSettings,
+    headers: &HeaderMap,
+) -> Result<(), String> {
+    let format = settings.body_format;
+    if settings.dir.is_some()
+        && format != HttpBodyFormat::Multipart
+    {
+        return Err(String::from(
+            "`dir` is set, but files can only be uploaded with `body_format = \"multipart\"`",
+        ));
+    }
+    if format == HttpBodyFormat::Json {
+        return Ok(());
+    }
+    if settings.body.is_none() && settings.dir.is_none() {
+        return Err(String::from(
+            "`body_format` is a form, but nothing says what is in it: set `body`, or `dir` for a multipart form with files",
+        ));
+    }
+    if matches!(settings.method, HttpMethod::Get) {
+        return Err(String::from(
+            "`body_format` is a form, which cannot be sent with the method GET",
+        ));
+    }
+    // It has to name the boundary between the parts, which
+    // is new for each request.
+    if format == HttpBodyFormat::Multipart
+        && headers.contains_key(CONTENT_TYPE)
+    {
+        return Err(String::from(
+            "the header Content-Type cannot be set for a multipart form, which sets its own",
+        ));
+    }
+    Ok(())
+}
+
+/// The fields of a form that holds `body`: strings as they
+/// are, and any other value as its JSON.
+fn form_fields(
+    body: &HttpBody
+) -> Result<Vec<(String, String)>, String> {
+    let HttpBody::Object(fields) = body else {
+        return Err(String::from(
+            "The `body` must be an object, as it is sent as a form.",
+        ));
+    };
+    Ok(fields
+        .iter()
+        .map(|(name, value)| {
+            let value = match value {
+                Value::String(text) => text.clone(),
+                value => value.to_string(),
+            };
+            (name.clone(), value)
+        })
+        .collect())
+}
+
+/// The part of a form that holds the file at `path` in
+/// `dir`, and how many bytes the file has, which may be at
+/// most `left`.
+async fn file_part(
+    dir: &Root,
+    path: &str,
+    left: u64,
+) -> Result<(Part, u64), String> {
+    let resolved = dir.resolve(path)?;
+    let unreadable = |error: std::io::Error| {
+        format!(
+            "The file {path:?} could not be read: {error}"
+        )
+    };
+    // Asked before it is opened, as opening a pipe waits
+    // for someone to write to it.
+    if !tokio::fs::metadata(&resolved)
+        .await
+        .map_err(unreadable)?
+        .is_file()
+    {
+        return Err(format!("{path:?} is not a file."));
+    }
+    let mut bytes = Vec::new();
+    File::open(&resolved)
+        .await
+        .map_err(unreadable)?
+        .take(left + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(unreadable)?;
+    let size = bytes.len() as u64;
+    if size > left {
+        return Err(format!(
+            "The files are too large: together they can have at most {MAX_UPLOAD_BYTES} bytes."
+        ));
+    }
+
+    let media_type = image::media_type(&bytes)
+        .unwrap_or("application/octet-stream");
+    let name = resolved
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let part = Part::bytes(bytes)
+        .file_name(name)
+        .mime_str(media_type)
+        .map_err(describe)?;
+    Ok((part, size))
 }
 
 fn header_name(name: &str) -> Result<HeaderName, String> {

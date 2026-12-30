@@ -297,7 +297,7 @@ fn log_of_every_tool() -> Value {
         ),
         (
             "http",
-            json!({ "params": { "id": "7" }, "body": { "title": "New", "labels": ["a"] } }),
+            json!({ "params": { "id": "7" }, "body": { "title": "New", "labels": ["a"] }, "files": { "image": "a.png" } }),
             json!({ "status": 200, "content_type": "application/json", "text": "{}", "truncated": false }),
         ),
         (
