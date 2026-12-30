@@ -1,7 +1,6 @@
 //! Shell Tool
 
 use std::{
-    collections::VecDeque,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -11,22 +10,19 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{ChildStdin, ChildStdout, Command},
     sync::Mutex,
     time::{Instant, interval_at, timeout},
 };
 use uuid::Uuid;
 
+use super::process::{
+    Excerpt,
+    GroupChild,
+    PROGRESS_BYTES,
+    REPORT_EVERY,
+};
 use crate::core::tool::{Progress, Tool};
-
-/// How often the output of a command that is still running
-/// is reported.
-const REPORT_EVERY: Duration = Duration::from_secs(1);
-/// The most output one report of a command that is still
-/// running gives, or the tool's `max_output_bytes` if that
-/// is less. A report shows what the command is doing: all
-/// it wrote is in its result once it is over.
-pub const PROGRESS_BYTES: usize = 2_000;
 
 #[derive(
     Serialize, Deserialize, JsonSchema, Clone, Debug,
@@ -249,29 +245,27 @@ enum Ended {
 /// A running bash that reads commands from its stdin.
 #[derive(Debug)]
 struct Session {
-    bash:   Child,
+    bash:   GroupChild,
     stdin:  ChildStdin,
     stdout: BufReader<ChildStdout>,
 }
 
 impl Session {
     fn start(dir: &Path) -> Result<Session, String> {
-        let mut bash = Command::new("bash")
-            .current_dir(dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            // A group of its own, so that what it started can be stopped along with it.
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| {
-                format!(
-                    "A session could not be started in {}: {error}",
-                    dir.display()
-                )
-            })?;
-        match (bash.stdin.take(), bash.stdout.take()) {
+        let mut bash = GroupChild::spawn(
+            Command::new("bash")
+                .current_dir(dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null()),
+        )
+        .map_err(|error| {
+            format!(
+                "A session could not be started in {}: {error}",
+                dir.display()
+            )
+        })?;
+        match (bash.0.stdin.take(), bash.0.stdout.take()) {
             (Some(stdin), Some(stdout)) => {
                 Ok(Session {
                     bash,
@@ -335,7 +329,7 @@ impl Session {
                         if newline_held {
                             output.push(b"\n");
                         }
-                        let status = self.bash.wait().await.map_err(|error| format!("The session ended oddly: {error}"))?;
+                        let status = self.bash.0.wait().await.map_err(|error| format!("The session ended oddly: {error}"))?;
                         return Ok(Ended::Session(status.code()));
                     }
                     let text = line.strip_suffix(b"\n").unwrap_or(&line);
@@ -363,88 +357,5 @@ impl Session {
                 }
             }
         }
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        // Not yet waited for, so the id is still this
-        // bash's and its group's.
-        if let Some(group) = self
-            .bash
-            .id()
-            .and_then(|id| i32::try_from(id).ok())
-        {
-            // SAFETY: only sends a signal; a group that is
-            // already gone is an error that is ignored.
-            unsafe {
-                libc::killpg(group, libc::SIGKILL);
-            }
-        }
-    }
-}
-
-/// The start and the end of some output, with at most
-/// `limit` bytes kept.
-#[derive(Debug)]
-struct Excerpt {
-    limit:   usize,
-    head:    Vec<u8>,
-    tail:    VecDeque<u8>,
-    /// How many bytes between the head and the tail were
-    /// not kept.
-    omitted: usize,
-}
-
-impl Excerpt {
-    fn new(limit: usize) -> Excerpt {
-        Excerpt {
-            limit,
-            head: Vec::new(),
-            tail: VecDeque::new(),
-            omitted: 0,
-        }
-    }
-
-    fn is_empty(&self) -> bool { self.head.is_empty() }
-
-    fn push(
-        &mut self,
-        bytes: &[u8],
-    ) {
-        let room = (self.limit / 2)
-            .saturating_sub(self.head.len());
-        let (head, tail) =
-            bytes.split_at(room.min(bytes.len()));
-        self.head.extend_from_slice(head);
-        self.tail.extend(tail);
-
-        let over = self
-            .tail
-            .len()
-            .saturating_sub(self.limit - self.limit / 2);
-        self.tail.drain(..over);
-        self.omitted += over;
-    }
-
-    fn text(&self) -> String {
-        let tail: Vec<u8> =
-            self.tail.iter().copied().collect();
-        if self.omitted == 0 {
-            // Joined as bytes first, as a character may lie
-            // across the two.
-            return String::from_utf8_lossy(
-                &[self.head.as_slice(), &tail].concat(),
-            )
-            .into_owned();
-        }
-        let (head, tail) = (
-            String::from_utf8_lossy(&self.head),
-            String::from_utf8_lossy(&tail),
-        );
-        format!(
-            "{head}\n[... {} bytes of output left out ...]\n{tail}",
-            self.omitted
-        )
     }
 }

@@ -20,33 +20,6 @@ A controller is any entity that can respond with actions to a situation. Practic
 a script, or LLM's. Holliday provides the controllers working on a task with the execution environment and 
 interaction framework while controllers make decisions.
 
-##### Supported Controllers:
-###### Anthropic API (Claude)
-```toml
-[controllers.my_anthropic_controller]
-type = "claude"
-model = "claude-opus-5-5"
-api_key_env = "ANTHROPIC_API_KEY"
-effort = "medium"
-max_tokens = 32000
-```
-
-###### OpenAI API Compatible Callers
-```toml
-[controllers.my_openai_api_controller]
-type = "openai"
-model = "..."
-api_key_env = "OPENAI_API_KEY"
-base_url = "https://api.openai.com/v1"
-
-# Allows sending additional fields to the api,
-# because some openai compatible apis allow such
-# as llamacpp
-[controllers.my_openai_api_controller.request]
-max_output_tokens = 32000
-reasoning = { effort = "medium" }
-```
-
 #### Whats the difference between holliday and claude code or codex?
 Claude code, codex, open code and similar tools provide a generic, all purpose, "out of the box" user facing experience for a developer
 to run arbitrary actions without structure. While great for a wide range of tasks, they cannot be used as basis
@@ -99,3 +72,129 @@ Examples configs are provided under `examples/`, and configuration fields can be
 
 When writing a config, try to have most of the logic structured with `PreActions` and `PostActions`. The main task should
 give the controllers freedom, but `PreActions` and `PostActions` allow you to engineer the context window and create multi step tasks.
+
+
+
+### Controllers
+##### Supported Controllers:
+###### Anthropic API (Claude)
+```toml
+[controllers.my_anthropic_controller]
+type = "claude"
+model = "claude-opus-5-5"
+api_key_env = "ANTHROPIC_API_KEY"
+effort = "medium"
+max_tokens = 32000
+```
+
+###### OpenAI API Compatible Callers
+```toml
+[controllers.my_openai_api_controller]
+type = "openai"
+model = "..."
+api_key_env = "OPENAI_API_KEY"
+base_url = "https://api.openai.com/v1"
+
+# Allows sending additional fields to the api,
+# because some openai compatible apis allow such
+# as llamacpp
+[controllers.my_openai_api_controller.request]
+max_output_tokens = 32000
+reasoning = { effort = "medium" }
+```
+
+### Tools
+A tool can be set up under any name, and more than once with different settings. 
+Run `holliday explain tools.{type}` for everything a tool takes.
+
+##### Supported Tools:
+###### Read
+Reads text files inside `dir`.
+```toml
+[tools.read_code]
+type = "read"
+dir = "."
+```
+
+###### Search
+Searches the files inside `dir` with a regular expression, or lists them. Files ignored by git are left out.
+```toml
+[tools.search_code]
+type = "search"
+dir = "."
+```
+
+###### Edit
+Creates text files inside `dir`, and edits them by replacing exact text.
+```toml
+[tools.write_docs]
+type = "edit"
+dir = "docs"
+```
+
+###### Fetch
+Fetches a URL, and gives web pages as text.
+```toml
+[tools.fetch_rust_docs]
+type = "fetch"
+# Subdomains and wildcards are allowed too.
+allowed_hosts = ["docs.rs", "doc.rust-lang.org"]
+max_bytes = 100000
+```
+
+###### Shell
+Runs any command in a bash session, which is kept from one command to the next.
+```toml
+[tools.shell]
+type = "shell"
+# Only where the session starts: commands can reach everything your user can.
+dir = "."
+timeout_secs = 120
+max_output_bytes = 30000
+```
+
+###### Command
+Runs one binary (no shell). You choose the binary and its arguments, and which flags a controller can add.
+```toml
+[tools.screenshot]
+type = "command"
+description = "Takes a screenshot of a web page and saves it to page.png."
+binary = "chromium"
+args = ["--headless", "--screenshot=page.png"]
+dir = "."
+timeout_secs = 60
+max_output_bytes = 30000
+fail_on_nonzero_exit = true
+# Lets the controller add any arguments it wants. 
+# Trust such a tool as much as a shell.
+allow_extra_args = false
+
+# Flags are passed in the order they are written here.
+# `{}` is replaced with the value the controller gives, or with `default` if it gives none.
+[[tools.screenshot.flags]]
+name = "window_size"
+description = "The size of the window."
+args = ["--window-size={}"]
+default = "1280,720"
+
+# The controller can leave out an optional flag. Without a `{}`, a flag takes no value.
+[[tools.screenshot.flags]]
+name = "hide_scrollbars"
+description = "Leaves scrollbars out of the screenshot."
+args = ["--hide-scrollbars"]
+optional = true
+
+# With a `{}` and no `default`, the controller must give a value.
+[[tools.screenshot.flags]]
+name = "url"
+description = "The page to capture."
+args = ["{}"]
+```
+
+###### Skill
+Gives a controller the instructions in a file, when the file's description says they apply.
+```toml
+[tools.database_skill]
+type = "skill"
+skill_path = "skills/database/SKILL.md"
+```

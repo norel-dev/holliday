@@ -228,6 +228,11 @@ fn built_in_tools(skill: &std::path::Path) -> String {
         type = "shell"
         dir = "/tmp"
 
+        [tools.command]
+        type = "command"
+        description = "Runs."
+        binary = "true"
+
         [tools.fetch]
         type = "fetch"
         allowed_hosts = ["docs.rs"]
@@ -266,6 +271,11 @@ fn log_of_every_tool() -> Value {
             "shell",
             json!({ "command": "echo hi", "timeout_secs": 5, "fail_on_nonzero_exit": true }),
             json!({ "exit_code": 0, "output": "hi\n", "truncated": false, "session_ended": false }),
+        ),
+        (
+            "command",
+            json!({ "flags": [{ "name": "size", "value": "10" }, { "name": "loud" }], "args": ["-x"] }),
+            json!({ "exit_code": 0, "stdout": "hi\n", "stderr": "", "truncated": false }),
         ),
         (
             "fetch",
@@ -327,7 +337,7 @@ fn the_log_of_every_built_in_tool_is_read_back_as_it_was_written()
     // Imported by a config, as the log an earlier run
     // printed ...
     let config = format!(
-        "{}\n[task]\nname = \"again\"\ngoal = \"Go on\"\ncontrollers = [\"main\"]\nlog = {}\n\n[task.settings]\nis_forkable = false\ninherit_history = []\ncontinue_actions_allowed = [\"Tool\"]\ntools_allowed = [\"read\", \"edit\", \"search\", \"shell\", \"fetch\", \"skill\"]\n",
+        "{}\n[task]\nname = \"again\"\ngoal = \"Go on\"\ncontrollers = [\"main\"]\nlog = {}\n\n[task.settings]\nis_forkable = false\ninherit_history = []\ncontinue_actions_allowed = [\"Tool\"]\ntools_allowed = [\"read\", \"edit\", \"search\", \"shell\", \"command\", \"fetch\", \"skill\"]\n",
         built_in_tools(&skill),
         toml_of(&written),
     );
@@ -342,7 +352,7 @@ fn the_log_of_every_built_in_tool_is_read_back_as_it_was_written()
     // ... each tool's data is its own type ...
     let read: Vec<LogEntry> =
         loaded.task.log.entries.clone();
-    assert_eq!(read.len(), 8);
+    assert_eq!(read.len(), 9);
     let LogEntry::Outcome(outcome) = &read[1] else {
         panic!("the shell's progress should be second")
     };
