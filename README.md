@@ -146,7 +146,7 @@ max_bytes = 100000
 
 ###### HTTP
 Calls one endpoint of an API, whose URL and API key are fixed in the config. The controller only gives the params, which are sent
-in the query string, and the JSON body. A response that is not a success fails the action.
+in the query string, the body, and the paths of files to upload. A response that is not a success fails the action.
 ```toml
 [tools.create_ticket]
 type = "http"
@@ -165,6 +165,21 @@ max_bytes = 100000
 # The params the controller may give, and what it is told of each.
 [tools.create_ticket.params]
 notify = "The email of someone to notify."
+```
+
+The body is sent as JSON, unless `body_format` says otherwise: `form` sends its fields as a URL-encoded form, and `multipart` as
+`multipart/form-data`. With `multipart`, a `dir` lets the controller upload images and other files from inside it, up to 25 MB per
+request. Say in the `description` which form fields take a file.
+```toml
+[tools.upload_screenshot]
+type = "http"
+description = "Attaches a screenshot to a ticket. Give the image as the file `file`."
+method = "POST"
+url = "https://api.example.com/attachments"
+body = "An object with the `ticket_id` to attach it to."
+body_format = "multipart"
+# Everything in here can be sent to the endpoint. Leave out to take no files.
+dir = "screenshots"
 ```
 
 ###### Shell

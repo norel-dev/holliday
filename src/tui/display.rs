@@ -585,11 +585,13 @@ impl Typed for FetchTool {
 }
 
 impl Typed for HttpTool {
-    /// The params, or the body if there are none.
+    /// The params and files, or the body if there are none.
     fn typed_argument(input: &HttpToolInput) -> String {
-        if let (true, Some(body)) =
-            (input.params.is_empty(), &input.body)
-        {
+        if let (true, Some(body)) = (
+            input.params.is_empty()
+                && input.files.is_empty(),
+            &input.body,
+        ) {
             return one_line(
                 &serde_json::to_string(body)
                     .unwrap_or_default(),
@@ -598,6 +600,7 @@ impl Typed for HttpTool {
         let params: Vec<String> = input
             .params
             .iter()
+            .chain(&input.files)
             .map(|(name, value)| format!("{name}={value}"))
             .collect();
         one_line(&params.join(", "))
