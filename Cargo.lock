@@ -822,9 +822,10 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "holliday"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
+ "base64",
  "chrono",
  "clap",
  "csv",
@@ -852,9 +853,9 @@ dependencies = [
 
 [[package]]
 name = "html2text"
-version = "0.17.4"
+version = "0.17.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31e981cc9b710410461bf2e474b54da9ccb2fa3212936295bc5c02cb09f3d3f2"
+checksum = "0f3163dcfdfbd94689e3f46467161393278c669ee346dc395ef289b4d0e6147b"
 dependencies = [
  "html5ever",
  "tendril",

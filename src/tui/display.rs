@@ -17,12 +17,20 @@ use super::summary::{
 use crate::{
     core::tool::{Tool, ToolValue},
     tools::{
+        command::{
+            CommandProgress,
+            CommandTool,
+            CommandToolInput,
+            CommandToolOutput,
+            GivenFlag,
+        },
         edit::{EditTool, EditToolInput, EditToolOutput},
         fetch::{
             FetchTool,
             FetchToolInput,
             FetchToolOutput,
         },
+        http::{HttpTool, HttpToolInput, HttpToolOutput},
         read::{ReadTool, ReadToolInput, ReadToolOutput},
         search::{
             SearchTool,
@@ -273,9 +281,94 @@ fn no_progress(_: &()) -> Reported {
     Reported::Line(String::new())
 }
 
+fn http_status(
+    status: u16,
+    content_type: Option<&str>,
+) -> String {
+    match content_type {
+        Some(kind) => format!("HTTP {status} · {kind}"),
+        None => format!("HTTP {status}"),
+    }
+}
+
 /// An input as the chat shows it in full: as pretty JSON.
 fn pretty<I: serde::Serialize>(input: &I) -> String {
     serde_json::to_string_pretty(input).unwrap_or_default()
+}
+
+/// The output a process wrote, and its exit code.
+fn exited(
+    output: &str,
+    exit_code: Option<i32>,
+    fold: Fold,
+) -> Body {
+    let mut body =
+        lines(output, LineStyle::Plain, fold.keep(4), true);
+    body.status = Some(match exit_code {
+        Some(code) => format!("exit {code}"),
+        None => String::from("stopped by a signal"),
+    });
+    if output.is_empty() {
+        body.lines.push(Line {
+            text:  String::from("(no output)"),
+            style: LineStyle::Note,
+        });
+    }
+    body
+}
+
+impl Typed for CommandTool {
+    /// The flags and arguments it is given: `size=10
+    /// verbose --all`.
+    fn typed_argument(input: &CommandToolInput) -> String {
+        let given: Vec<String> = input
+            .flags
+            .iter()
+            .map(
+                |GivenFlag {
+                     name,
+                     value,
+                 }| {
+                    match value {
+                        Some(value) => {
+                            format!("{name}={value}")
+                        }
+                        None => name.clone(),
+                    }
+                },
+            )
+            .chain(input.args.iter().cloned())
+            .collect();
+        one_line(&given.join(" "))
+    }
+
+    fn typed_input(input: &CommandToolInput) -> String {
+        pretty(input)
+    }
+
+    /// What it wrote to stdout, then to stderr, and its
+    /// exit code.
+    fn typed_result(
+        _input: &CommandToolInput,
+        output: &CommandToolOutput,
+        fold: Fold,
+    ) -> Body {
+        let mut text = output.stdout.clone();
+        if !text.is_empty()
+            && !text.ends_with('\n')
+            && !output.stderr.is_empty()
+        {
+            text.push('\n');
+        }
+        text.push_str(&output.stderr);
+        exited(&text, output.exit_code, fold)
+    }
+
+    fn typed_progress(
+        progress: &CommandProgress
+    ) -> Reported {
+        Reported::Output(progress.output.clone())
+    }
 }
 
 impl Typed for ShellTool {
@@ -293,23 +386,7 @@ impl Typed for ShellTool {
         output: &ShellToolOutput,
         fold: Fold,
     ) -> Body {
-        let mut body = lines(
-            &output.output,
-            LineStyle::Plain,
-            fold.keep(4),
-            true,
-        );
-        body.status = Some(match output.exit_code {
-            Some(code) => format!("exit {code}"),
-            None => String::from("stopped by a signal"),
-        });
-        if output.output.is_empty() {
-            body.lines.push(Line {
-                text:  String::from("(no output)"),
-                style: LineStyle::Note,
-            });
-        }
-        body
+        exited(&output.output, output.exit_code, fold)
     }
 
     fn typed_progress(
@@ -333,6 +410,12 @@ impl Typed for ReadTool {
         output: &ReadToolOutput,
         fold: Fold,
     ) -> Body {
+        if output.image.is_some() {
+            return Body {
+                status: Some(String::from("read an image")),
+                ..Body::default()
+            };
+        }
         let mut body = lines(
             &output.content,
             LineStyle::Plain,
@@ -489,12 +572,56 @@ impl Typed for FetchTool {
             fold.keep(3),
             false,
         );
-        body.status = Some(match &output.content_type {
-            Some(kind) => {
-                format!("HTTP {} · {kind}", output.status)
-            }
-            None => format!("HTTP {}", output.status),
-        });
+        body.status = Some(http_status(
+            output.status,
+            output.content_type.as_deref(),
+        ));
+        body
+    }
+
+    fn typed_progress(progress: &()) -> Reported {
+        no_progress(progress)
+    }
+}
+
+impl Typed for HttpTool {
+    /// The params, or the body if there are none.
+    fn typed_argument(input: &HttpToolInput) -> String {
+        if let (true, Some(body)) =
+            (input.params.is_empty(), &input.body)
+        {
+            return one_line(
+                &serde_json::to_string(body)
+                    .unwrap_or_default(),
+            );
+        }
+        let params: Vec<String> = input
+            .params
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        one_line(&params.join(", "))
+    }
+
+    fn typed_input(input: &HttpToolInput) -> String {
+        pretty(input)
+    }
+
+    fn typed_result(
+        _input: &HttpToolInput,
+        output: &HttpToolOutput,
+        fold: Fold,
+    ) -> Body {
+        let mut body = lines(
+            &output.text,
+            LineStyle::Plain,
+            fold.keep(3),
+            false,
+        );
+        body.status = Some(http_status(
+            output.status,
+            output.content_type.as_deref(),
+        ));
         body
     }
 

@@ -169,6 +169,45 @@
         }
       ]
     },
+    "Flag": {
+      "additionalProperties": false,
+      "description": "A flag that is added to the arguments of a run.",
+      "properties": {
+        "args": {
+          "description": "The arguments it adds. Each `{}` in them is\nreplaced with a value, which the controller must\ngive unless there is a `default`. Without a `{}`\nthe flag takes no value.\n\nThe binary may read more into a value than its\ntext: `curl --data {}` sends a file if given\n`@path`, where `curl --data-raw {}` does not. If\nthe first argument starts with `{}`, a controller\ncannot give a value that starts with `-`, as it\ncould pass for another option. The arguments after\nthe first are not checked.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "default": {
+          "description": "The value of the flag if the controller gives none.\nControllers are told of it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "description": "What it does, as told to controllers.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name a controller gives it by.",
+          "type": "string"
+        },
+        "optional": {
+          "default": false,
+          "description": "Whether a controller may leave the flag out, which\nleaves its arguments out. A flag that is not\noptional is part of every run.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "args"
+      ],
+      "type": "object"
+    },
     "HistoryPart": {
       "description": "A part of a task's log, which a subtask can inherit.\nEach entry is in one part: an outcome is in the part of\nthe action it is an outcome of.",
       "oneOf": [
@@ -193,6 +232,16 @@
           "type": "string"
         }
       ]
+    },
+    "HttpMethod": {
+      "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE"
+      ],
+      "type": "string"
     },
     "Participant": {
       "anyOf": [
@@ -541,6 +590,112 @@
         "oneOf": [
           {
             "additionalProperties": false,
+            "description": "Runs one binary, without a shell: always with the same\narguments, and with those of its flags. A controller\nchooses which of the optional flags to give, and their\nvalues, and adds arguments of its own only if\n`allow_extra_args` is set. It is told of the flags, but\nnot of `args`.\n\nIt runs as the user who runs holliday, with their\nenvironment, and reads no input.\n\nA `Tool` action that runs it gives it an `input` with:\n- `args`: More arguments for the command, passed after the flags just as they are given. Only for a tool whose description says it takes them.\n- `flags`: The flags to run the command with, each at most once: its `name` and, if it is to have one, its `value`. The tool's description lists them.",
+            "properties": {
+              "allow_extra_args": {
+                "default": false,
+                "description": "Whether a controller may add arguments of its own,\nas many as it wants, after those of the flags. They\nare not checked, so it can often undo what `args`\nsets, and with some binaries run other programs:\ntrust such a tool as much as a `shell`.",
+                "type": "boolean"
+              },
+              "args": {
+                "default": [],
+                "description": "The arguments it is always given, before those of\nany flag. Other users of the machine can see them\nwhile it runs, so a secret is safer in an\nenvironment variable, if the binary can read it\nfrom one.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "binary": {
+                "description": "The binary to run: a name to look up on the `PATH`,\nor an absolute path.",
+                "type": "string"
+              },
+              "description": {
+                "description": "What the command does, which controllers decide\nfrom when to run it.",
+                "type": "string"
+              },
+              "dir": {
+                "default": ".",
+                "description": "The directory it runs in. Defaults to the one\nholliday is run in.",
+                "type": "string"
+              },
+              "fail_on_nonzero_exit": {
+                "default": false,
+                "description": "Whether the action fails if the command does not\nexit with 0, rather than finishing with its exit\ncode. A pre action that fails stops the task,\nunless it is optional.",
+                "type": "boolean"
+              },
+              "flags": {
+                "description": "The flags a controller is told of. They are passed\nin the order they are written here.",
+                "items": {
+                  "$ref": "#/$defs/Flag"
+                },
+                "type": "array"
+              },
+              "max_output_bytes": {
+                "default": 30000,
+                "description": "The most that is given of its stdout, and of its\nstderr.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "timeout_secs": {
+                "default": 120,
+                "description": "The longest it may run for. It is over once it\nexited and nothing it started holds its output\nopen.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "command"
+              }
+            },
+            "required": [
+              "description",
+              "binary",
+              "type"
+            ],
+            "type": "object",
+            "x-input": {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "description": "More arguments for the command, passed after the flags just as they are given. Only for a tool whose description says it takes them.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "flags": {
+                  "default": [],
+                  "description": "The flags to run the command with, each at most once: its `name` and, if it is to have one, its `value`. The tool's description lists them.",
+                  "items": {
+                    "additionalProperties": false,
+                    "description": "A flag, as a controller gives it.",
+                    "properties": {
+                      "name": {
+                        "description": "The name of the flag.",
+                        "type": "string"
+                      },
+                      "value": {
+                        "description": "The value of the flag. Left out if it takes none, or to use its default.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            }
+          },
+          {
+            "additionalProperties": false,
             "description": "Edits text files in its directory by replacing exact\ntext, and creates new ones. A path that leads outside\nthe directory, through a symlink included, is refused.\n\nA `Tool` action that runs it gives it an `input` with:\n- `new` (required): The text to put in its place.\n- `old` (required): The exact text to replace. Empty to create the file with `new` as its content.\n- `path` (required): The file to edit, relative to the tool's directory.\n- `replace_all`: Replace every occurrence of `old`, rather than the only one. Defaults to false.",
             "properties": {
               "dir": {
@@ -630,7 +785,122 @@
           },
           {
             "additionalProperties": false,
-            "description": "Reads text files in its directory, giving their lines\nwith their line numbers. A path that leads outside the\ndirectory, through a symlink included, is refused.\n\nA `Tool` action that runs it gives it an `input` with:\n- `path` (required): The file to read, relative to the tool's directory.\n- `limit`: The most lines to read. Defaults to 2000.\n- `offset`: The line to start reading at, from 1. Defaults to the first line.",
+            "description": "Calls one endpoint of an HTTP API, set up ahead of time\nwith its URL, headers and API key, so that a controller\ngives only the params and the JSON body. A response\nwhose status is not one of success fails the action, a\nredirect included, as none is followed. A request is\nnever sent again by itself.\n\nA `Tool` action that runs it gives it an `input` with:\n- `body`: The JSON body of the request, for a tool whose description says it takes one.\n- `params`: The params of the request, by name. The tool's description says which there are.",
+            "properties": {
+              "api_key_env": {
+                "default": null,
+                "description": "The environment variable the API key is read from.\nLeave out for an endpoint that needs no key.\nControllers are not told the key.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "api_key_header": {
+                "default": null,
+                "description": "The header the API key is sent in, as it is. Left\nout, it is sent as `Authorization: Bearer <key>`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "body": {
+                "default": null,
+                "description": "What the JSON body of the request holds, which\ncontrollers are told, and must then give. Left out,\nthe tool takes no body.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "description": "What calling the endpoint does, which controllers\nare told.",
+                "type": "string"
+              },
+              "headers": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Headers sent with every request, as they are\nwritten here. Keep secrets out of them: use\n`api_key_env`.",
+                "type": "object"
+              },
+              "max_bytes": {
+                "default": 100000,
+                "description": "The most bytes of a response body that are read.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "method": {
+                "$ref": "#/$defs/HttpMethod",
+                "default": "GET",
+                "description": "The method of the request. Defaults to `GET`."
+              },
+              "params": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "The params the controller may give, each with what\nit is, which controllers are told. They are sent in\nthe query string.",
+                "type": "object"
+              },
+              "timeout_secs": {
+                "default": 30,
+                "description": "How many seconds a request may take.",
+                "format": "uint64",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "type": {
+                "const": "http"
+              },
+              "url": {
+                "description": "The http or https URL of the endpoint.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "description",
+              "url",
+              "type"
+            ],
+            "type": "object",
+            "x-input": {
+              "additionalProperties": false,
+              "properties": {
+                "body": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "additionalProperties": true,
+                          "type": "object"
+                        },
+                        {
+                          "items": true,
+                          "type": "array"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "The JSON body of the request, for a tool whose description says it takes one."
+                },
+                "params": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "The params of the request, by name. The tool's description says which there are.",
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            }
+          },
+          {
+            "additionalProperties": false,
+            "description": "Reads text files in its directory, giving their lines\nwith their line numbers, and opens images (PNG, JPEG,\nGIF and WebP) for the model to look at. A path that\nleads outside the directory, through a symlink included,\nis refused.\n\nA `Tool` action that runs it gives it an `input` with:\n- `path` (required): The file to read, relative to the tool's directory.\n- `limit`: The most lines to read. Defaults to 2000.\n- `offset`: The line to start reading at, from 1. Defaults to the first line.",
             "properties": {
               "dir": {
                 "$ref": "#/$defs/Root",
@@ -811,8 +1081,10 @@
           "type": {
             "description": "The kind of tool it is, which says what settings it takes.",
             "enum": [
+              "command",
               "edit",
               "fetch",
+              "http",
               "read",
               "search",
               "shell",

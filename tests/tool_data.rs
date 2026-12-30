@@ -228,9 +228,22 @@ fn built_in_tools(skill: &std::path::Path) -> String {
         type = "shell"
         dir = "/tmp"
 
+        [tools.command]
+        type = "command"
+        description = "Runs."
+        binary = "true"
+
         [tools.fetch]
         type = "fetch"
         allowed_hosts = ["docs.rs"]
+
+        [tools.http]
+        type = "http"
+        description = "Changes a ticket."
+        method = "PATCH"
+        url = "https://example.com/tickets"
+        params = {{ id = "The ticket." }}
+        body = "The fields to change."
 
         [tools.skill]
         type = "skill"
@@ -253,6 +266,11 @@ fn log_of_every_tool() -> Value {
             json!({ "content": "2\ttwo\n", "total_lines": 4, "next_offset": 3 }),
         ),
         (
+            "read",
+            json!({ "path": "shot.png", "offset": null, "limit": null }),
+            json!({ "content": "", "total_lines": 0, "next_offset": null, "image": "/tmp/shot.png" }),
+        ),
+        (
             "edit",
             json!({ "path": "a.rs", "old": "a", "new": "b", "replace_all": true }),
             json!({ "created": false, "replacements": 2 }),
@@ -268,9 +286,19 @@ fn log_of_every_tool() -> Value {
             json!({ "exit_code": 0, "output": "hi\n", "truncated": false, "session_ended": false }),
         ),
         (
+            "command",
+            json!({ "flags": [{ "name": "size", "value": "10" }, { "name": "loud" }], "args": ["-x"] }),
+            json!({ "exit_code": 0, "stdout": "hi\n", "stderr": "", "truncated": false }),
+        ),
+        (
             "fetch",
             json!({ "url": "https://docs.rs" }),
             json!({ "status": 200, "content_type": "text/html", "text": "Docs", "truncated": false }),
+        ),
+        (
+            "http",
+            json!({ "params": { "id": "7" }, "body": { "title": "New", "labels": ["a"] } }),
+            json!({ "status": 200, "content_type": "application/json", "text": "{}", "truncated": false }),
         ),
         (
             "skill",
@@ -296,7 +324,7 @@ fn log_of_every_tool() -> Value {
         },
         "metadata": null,
     } })];
-    let shell = ids[3];
+    let shell = ids[4];
     entries.push(json!({ "Outcome": {
         "action_id": shell,
         "status": { "Progressing": { "progress": { "output": "hi" } } },
@@ -327,7 +355,7 @@ fn the_log_of_every_built_in_tool_is_read_back_as_it_was_written()
     // Imported by a config, as the log an earlier run
     // printed ...
     let config = format!(
-        "{}\n[task]\nname = \"again\"\ngoal = \"Go on\"\ncontrollers = [\"main\"]\nlog = {}\n\n[task.settings]\nis_forkable = false\ninherit_history = []\ncontinue_actions_allowed = [\"Tool\"]\ntools_allowed = [\"read\", \"edit\", \"search\", \"shell\", \"fetch\", \"skill\"]\n",
+        "{}\n[task]\nname = \"again\"\ngoal = \"Go on\"\ncontrollers = [\"main\"]\nlog = {}\n\n[task.settings]\nis_forkable = false\ninherit_history = []\ncontinue_actions_allowed = [\"Tool\"]\ntools_allowed = [\"read\", \"edit\", \"search\", \"shell\", \"command\", \"fetch\", \"http\", \"skill\"]\n",
         built_in_tools(&skill),
         toml_of(&written),
     );
@@ -342,7 +370,7 @@ fn the_log_of_every_built_in_tool_is_read_back_as_it_was_written()
     // ... each tool's data is its own type ...
     let read: Vec<LogEntry> =
         loaded.task.log.entries.clone();
-    assert_eq!(read.len(), 8);
+    assert_eq!(read.len(), 11);
     let LogEntry::Outcome(outcome) = &read[1] else {
         panic!("the shell's progress should be second")
     };

@@ -21,8 +21,10 @@ use crate::{
         tool::Tool,
     },
     tools::{
+        command::CommandTool,
         edit::EditTool,
         fetch::FetchTool,
+        http::HttpTool,
         read::ReadTool,
         search::SearchTool,
         shell::ShellTool,
@@ -72,8 +74,10 @@ pub type Kinds<K> = HashMap<&'static str, K>;
 /// `Tool::KIND`.
 pub fn tool_kinds() -> Kinds<ToolKind> {
     HashMap::from([
+        displayed_tool::<CommandTool>(),
         displayed_tool::<EditTool>(),
         displayed_tool::<FetchTool>(),
+        displayed_tool::<HttpTool>(),
         displayed_tool::<ReadTool>(),
         displayed_tool::<SearchTool>(),
         displayed_tool::<ShellTool>(),

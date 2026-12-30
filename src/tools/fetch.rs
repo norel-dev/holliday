@@ -1,6 +1,6 @@
 //! Fetch Tool
 
-use std::{error::Error, time::Duration};
+use std::time::Duration;
 
 use reqwest::{
     Client,
@@ -11,7 +11,10 @@ use reqwest::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::tool::{Progress, Tool};
+use crate::{
+    core::tool::{Progress, Tool},
+    http::{describe, read_up_to},
+};
 
 /// How long a fetch may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -135,16 +138,16 @@ impl Tool for FetchTool {
             .map_err(|error| {
                 format!(
                     "The fetch could not be set up: {}",
-                    chain(&error)
+                    describe(error)
                 )
             })?;
 
-        let mut response =
+        let response =
             client.get(url.clone()).send().await.map_err(
                 |error| {
                     format!(
                         "{url} could not be fetched: {}",
-                        chain(&error)
+                        describe(error)
                     )
                 },
             )?;
@@ -155,18 +158,15 @@ impl Tool for FetchTool {
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
 
-        let mut body = Vec::new();
-        let mut truncated = false;
-        while let Some(chunk) = response.chunk().await.map_err(|error| {
-            format!("The response of {url} could not be read: {}", chain(&error))
-        })? {
-            body.extend_from_slice(&chunk);
-            if body.len() > self.max_bytes {
-                body.truncate(self.max_bytes);
-                truncated = true;
-                break;
-            }
-        }
+        let (body, truncated) =
+            read_up_to(response, self.max_bytes)
+                .await
+                .map_err(|error| {
+                    format!(
+                        "The response of {url} could not be read: {}",
+                        describe(error)
+                    )
+                })?;
 
         let is_page = content_type.as_deref().is_some_and(
             |content_type| content_type.contains("html"),
@@ -207,16 +207,4 @@ fn allows(
             || host == allowed
             || host.ends_with(&format!(".{allowed}"))
     })
-}
-
-/// The error and what caused it, as reqwest says little
-/// without its causes.
-fn chain(error: &dyn Error) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(error) = cause {
-        text.push_str(&format!(": {error}"));
-        cause = error.source();
-    }
-    text
 }
