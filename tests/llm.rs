@@ -7,6 +7,8 @@ mod common;
 use std::collections::{HashSet, VecDeque};
 
 use common::{
+    PNG,
+    PNG_BASE64,
     settings,
     shell,
     start,
@@ -58,8 +60,12 @@ use holliday::{
         task::{Participant, Task},
         tool::{ToolDefinition, ToolValue},
     },
+    image,
     serial::log::LogEncoder,
-    tools::shell::{ShellProgress, ShellToolOutput},
+    tools::{
+        read::ReadToolOutput,
+        shell::{ShellProgress, ShellToolOutput},
+    },
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -84,6 +90,7 @@ fn result(told: &Told) -> (&str, &str, bool) {
             call,
             content,
             is_error,
+            ..
         } => (call, content, *is_error),
         Told::Text(text) | Told::Prefix(text) => {
             panic!("should be a result: {text}")
@@ -523,6 +530,111 @@ fn a_call_whose_action_is_done_by_the_time_the_model_is_asked_again_is_answered_
             && news.contains("Compiling"),
         "{news}"
     );
+}
+
+/// What the model is told of reading the image at `path`,
+/// which was one when it was read.
+fn told_of_image(path: &std::path::Path) -> Told {
+    let decided = decision(
+        &[],
+        &[call(
+            "a",
+            "read",
+            json!({ "purpose": "look", "input": { "path": "shot.png" } }),
+        )],
+        &HashSet::new(),
+        &HashSet::new(),
+        &views(),
+    )
+    .ok()
+    .unwrap();
+    let recorded = record(decided.decision);
+    let DecisionType::Continue {
+        actions,
+        ..
+    } = &recorded.data
+    else {
+        panic!("should continue")
+    };
+    let entries = [done(
+        actions[0].id,
+        Conclusion::Finished {
+            result: ActionResult::Tool(ToolValue::new(
+                ReadToolOutput {
+                    image: Some(path.display().to_string()),
+                    ..ReadToolOutput::default()
+                },
+            )),
+        },
+    )];
+    let views = views();
+    let log = told_after(&recorded, &entries);
+    let (mut results, _) = results(
+        &owed(&decided.calls, &recorded),
+        &entries,
+        &LogEncoder::new(&views, &log),
+    );
+    results.remove(0)
+}
+
+#[test]
+fn an_image_that_was_read_is_loaded_when_the_model_is_told_of_it()
+ {
+    let dir = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("holliday-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shot.png");
+
+    std::fs::write(&path, PNG).unwrap();
+    let shown = told_of_image(&path);
+    std::fs::write(&path, "text by now").unwrap();
+    let replaced = told_of_image(&path);
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(image::MAX_BYTES + 1)
+        .unwrap();
+    let grown = told_of_image(&path);
+    std::fs::remove_file(&path).unwrap();
+    let gone = told_of_image(&path);
+    let elsewhere = dir.join("elsewhere.png");
+    std::fs::write(&elsewhere, PNG).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+    let moved = told_of_image(&path);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // Its data is in no log that is written of it.
+    assert!(!format!("{shown:?}").contains(PNG_BASE64));
+    let Told::Result {
+        content,
+        image: Some(image),
+        is_error: false,
+        ..
+    } = shown
+    else {
+        panic!("the image should be shown: {shown:?}")
+    };
+    assert!(content.contains("shot.png"), "{content}");
+    assert_eq!(image.media_type, "image/png");
+    assert_eq!(image.data, PNG_BASE64);
+
+    for (told, why) in [
+        (replaced, "no longer an image"),
+        (grown, "too large"),
+        (gone, "could not be read"),
+        (moved, "leads to another file"),
+    ] {
+        let (_, content, is_error) = result(&told);
+        assert!(content.contains(why), "{content}");
+        assert!(is_error);
+        assert!(matches!(
+            told,
+            Told::Result {
+                image: None,
+                ..
+            }
+        ));
+    }
 }
 
 #[test]

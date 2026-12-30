@@ -266,6 +266,11 @@ fn log_of_every_tool() -> Value {
             json!({ "content": "2\ttwo\n", "total_lines": 4, "next_offset": 3 }),
         ),
         (
+            "read",
+            json!({ "path": "shot.png", "offset": null, "limit": null }),
+            json!({ "content": "", "total_lines": 0, "next_offset": null, "image": "/tmp/shot.png" }),
+        ),
+        (
             "edit",
             json!({ "path": "a.rs", "old": "a", "new": "b", "replace_all": true }),
             json!({ "created": false, "replacements": 2 }),
@@ -319,7 +324,7 @@ fn log_of_every_tool() -> Value {
         },
         "metadata": null,
     } })];
-    let shell = ids[3];
+    let shell = ids[4];
     entries.push(json!({ "Outcome": {
         "action_id": shell,
         "status": { "Progressing": { "progress": { "output": "hi" } } },
@@ -365,7 +370,7 @@ fn the_log_of_every_built_in_tool_is_read_back_as_it_was_written()
     // ... each tool's data is its own type ...
     let read: Vec<LogEntry> =
         loaded.task.log.entries.clone();
-    assert_eq!(read.len(), 10);
+    assert_eq!(read.len(), 11);
     let LogEntry::Outcome(outcome) = &read[1] else {
         panic!("the shell's progress should be second")
     };

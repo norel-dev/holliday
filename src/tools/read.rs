@@ -2,9 +2,13 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio::{fs::File, io::AsyncReadExt};
 
 use super::root::Root;
-use crate::core::tool::{Progress, Tool};
+use crate::{
+    core::tool::{Progress, Tool},
+    image,
+};
 
 /// How many lines are read when the input does not say.
 const DEFAULT_LIMIT: usize = 2000;
@@ -53,11 +57,23 @@ pub struct ReadToolOutput {
         description = "The offset to read on from, if the file has lines after the ones read."
     )]
     pub next_offset: Option<usize>,
+    /// Only the path: the image itself is loaded by what
+    /// tells a model of it, and never logged.
+    #[schemars(
+        description = "The absolute path of the file, if it is an image. It then has no content or lines."
+    )]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub image:       Option<String>,
 }
 
 /// Reads text files in its directory, giving their lines
-/// with their line numbers. A path that leads outside the
-/// directory, through a symlink included, is refused.
+/// with their line numbers, and opens images (PNG, JPEG,
+/// GIF and WebP) for the model to look at. A path that
+/// leads outside the directory, through a symlink included,
+/// is refused.
 #[derive(
     Debug, Serialize, Deserialize, JsonSchema, Clone,
 )]
@@ -77,7 +93,9 @@ impl Tool for ReadTool {
     fn description(&self) -> String {
         format!(
             "Reads a text file in the directory {}, giving its lines with their line numbers. \
-             Long files are read a part at a time, with `offset` and `limit`.",
+             Long files are read a part at a time, with `offset` and `limit`. \
+             Also opens images (PNG, JPEG, GIF and WebP), which you are shown in the result of the call. \
+             If you are only given an image's path, read it again to see it.",
             self.dir.0.display()
         )
     }
@@ -88,9 +106,48 @@ impl Tool for ReadTool {
         _progress: &dyn Progress<()>,
     ) -> Result<ReadToolOutput, String> {
         let path = self.dir.resolve(&input.path)?;
-        let bytes = tokio::fs::read(&path)
+        let unreadable = |error: std::io::Error| {
+            format!(
+                "The file {:?} could not be read: {error}",
+                input.path
+            )
+        };
+        let mut file =
+            File::open(&path).await.map_err(unreadable)?;
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(image::SIGNATURE_BYTES)
+            .read_to_end(&mut bytes)
             .await
-            .map_err(|error| format!("The file {:?} could not be read: {error}", input.path))?;
+            .map_err(unreadable)?;
+        if image::media_type(&bytes).is_some() {
+            let size = file
+                .metadata()
+                .await
+                .map_err(unreadable)?
+                .len();
+            image::check_size(size).map_err(|error| {
+                format!(
+                    "The file {:?} could not be read: {error}, and it has {size}.",
+                    input.path
+                )
+            })?;
+            let path = path
+                .into_os_string()
+                .into_string()
+                .map_err(|path| {
+                    format!(
+                        "The path {path:?} is not valid UTF-8."
+                    )
+                })?;
+            return Ok(ReadToolOutput {
+                image: Some(path),
+                ..ReadToolOutput::default()
+            });
+        }
+        file.read_to_end(&mut bytes)
+            .await
+            .map_err(unreadable)?;
         let text = String::from_utf8_lossy(&bytes);
 
         let first = input.offset.unwrap_or(1).max(1);
@@ -116,6 +173,7 @@ impl Tool for ReadTool {
             total_lines,
             next_offset: (next <= total_lines)
                 .then_some(next),
+            image: None,
         })
     }
 }

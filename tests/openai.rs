@@ -6,6 +6,8 @@ mod common;
 use std::{collections::HashSet, sync::Arc};
 
 use common::{
+    PNG,
+    PNG_BASE64,
     api::{Answer, ok, serve, serve_heads},
     decided,
     erased,
@@ -30,7 +32,8 @@ use holliday::{
         task::Task,
     },
     runner::{ConfiguredController, Runner},
-    tools::shell::ShellTool,
+    serial::log::LogEncoder,
+    tools::{read::ReadTool, root::Root, shell::ShellTool},
 };
 use serde_json::{Value, json};
 
@@ -415,4 +418,63 @@ fn fields_the_controller_depends_on_cannot_be_set() {
             "{error}"
         );
     }
+}
+
+/// The image is sent to the model, while the log, as it is
+/// exported, only has its path.
+#[tokio::test]
+async fn an_image_that_was_read_is_sent_to_the_model() {
+    let dir = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("holliday-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("shot.png"), PNG).unwrap();
+    let (base_url, requests) = serve(vec![
+        calling(&[tool_call("call_1", "read", r#"{"purpose": "look", "input": {"path": "shot.png"}}"#)]),
+        completing(),
+    ])
+    .await;
+    let runner = Runner::new(
+        [(
+            String::from("main"),
+            ConfiguredController::new(Box::new(
+                controller(&base_url, ""),
+            )),
+        )]
+        .into(),
+        [(
+            String::from("read"),
+            erased(ReadTool {
+                dir: Root(dir.clone()),
+            }),
+        )]
+        .into(),
+    );
+    let mut task = greet();
+    task.settings.tools_allowed =
+        HashSet::from([String::from("read")]);
+
+    let log = Arc::new(runner).run(task).await.unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let requests = requests.lock().unwrap();
+    let result = requests[1]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "function_call_output")
+        .unwrap();
+    assert_eq!(result["output"][0]["type"], "input_text");
+    assert_eq!(
+        result["output"][1],
+        json!({ "type": "input_image", "image_url": format!("data:image/png;base64,{PNG_BASE64}") })
+    );
+
+    let views = views();
+    let encoder = LogEncoder::new(&views, &log);
+    let logged =
+        serde_json::to_string(&encoder.log(&log).unwrap())
+            .unwrap();
+    assert!(logged.contains("shot.png"));
+    assert!(!logged.contains(PNG_BASE64));
 }

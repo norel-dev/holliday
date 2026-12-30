@@ -19,6 +19,7 @@ use crate::{
         task::Task,
         tool::ToolDefinition,
     },
+    image::Image,
 };
 
 /// How many replies the model gets to make one decision,
@@ -81,6 +82,8 @@ pub enum Told {
         /// The [`ToolCall::id`] of the call.
         call:     String,
         content:  String,
+        /// An image to show along with `content`.
+        image:    Option<Image>,
         is_error: bool,
     },
 }

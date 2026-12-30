@@ -9,6 +9,7 @@ use super::{ClaudeController, api};
 use crate::{
     controllers::llm::{Llm, Reply, Told, Tool, ToolCall},
     core::controller::ControllerError,
+    image::Image,
 };
 
 /// What asking Claude for one decision takes and leaves
@@ -132,8 +133,21 @@ fn block(told: Told) -> Value {
         Told::Result {
             call,
             content,
+            image,
             is_error,
         } => {
+            let content = match image {
+                None => Value::String(content),
+                Some(Image {
+                    media_type,
+                    data,
+                }) => {
+                    json!([
+                        { "type": "text", "text": content },
+                        { "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data } },
+                    ])
+                }
+            };
             json!({ "type": "tool_result", "tool_use_id": call, "content": content, "is_error": is_error })
         }
     }

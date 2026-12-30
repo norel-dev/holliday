@@ -825,6 +825,7 @@ name = "holliday"
 version = "0.3.1"
 dependencies = [
  "async-trait",
+ "base64",
  "chrono",
  "clap",
  "csv",

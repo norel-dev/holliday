@@ -35,6 +35,7 @@ use crate::{
         task::Task,
         tool::ToolDefinition,
     },
+    image::Image,
 };
 
 /// Decides by holding one conversation with a model per
@@ -208,8 +209,18 @@ impl Llm for &OpenAiController {
                     Told::Result {
                         call,
                         content,
+                        image,
                         is_error: _,
                     } => {
+                        let content = match image {
+                            None => Value::String(content),
+                            Some(Image { media_type, data }) => {
+                                json!([
+                                    { "type": "input_text", "text": content },
+                                    { "type": "input_image", "image_url": format!("data:{media_type};base64,{data}") },
+                                ])
+                            }
+                        };
                         json!({ "type": "function_call_output", "call_id": call, "output": content })
                     }
                 }

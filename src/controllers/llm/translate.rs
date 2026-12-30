@@ -5,7 +5,10 @@
 //! provider's format: it changes when what the model is
 //! told, or what it may decide, does.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -27,12 +30,18 @@ use crate::core::{
         RecordedDecisionType,
     },
     log::LogEntry,
-    outcome::{Conclusion, Outcome, OutcomeStatus},
+    outcome::{
+        ActionResult,
+        Conclusion,
+        Outcome,
+        OutcomeStatus,
+    },
     task::{Participant, Task, TaskSettings},
     tool::ToolDefinition,
 };
 use crate::{
     controllers::json::JsonTools,
+    image,
     serial::{
         ToolData,
         ToolDecoder,
@@ -44,6 +53,7 @@ use crate::{
         },
         log::LogEncoder,
     },
+    tools::read::ReadToolOutput,
 };
 
 const COMPLETE: &str = "complete";
@@ -702,8 +712,22 @@ fn tool_result(
     Told::Result {
         call: call.to_string(),
         content,
+        image: None,
         is_error,
     }
+}
+
+/// The path of the image that `result` is, if it is that of
+/// reading one.
+fn image_path(result: &ActionResult) -> Option<&Path> {
+    let ActionResult::Tool(output) = result else {
+        return None;
+    };
+    output
+        .get::<ReadToolOutput>()?
+        .image
+        .as_deref()
+        .map(Path::new)
 }
 
 /// A reply of the model's, read as a decision.
@@ -1208,7 +1232,8 @@ pub fn owed(
 /// anything after it when it is invoked again. Also gives
 /// the actions that were answered with how they
 /// ended: their outcomes are no news. Results are written
-/// through `log`.
+/// through `log`. An image that was read is loaded here,
+/// from the path that its result holds.
 pub fn results(
     owed: &[Owed],
     entries: &[LogEntry],
@@ -1263,7 +1288,19 @@ pub fn results(
                     tool_result(call, format!("Sent as action {action}."), false)
                 }
                 (Conclusion::Finished { result }, _) => match log.result(action, result) {
-                    Ok(result) => tool_result(call, finished(action, &result), false),
+                    Ok(told) => match image_path(result).map(image::load).transpose() {
+                        Ok(image) => Told::Result {
+                            call: call.clone(),
+                            content: finished(action, &told),
+                            image,
+                            is_error: false,
+                        },
+                        Err(error) => tool_result(
+                            call,
+                            format!("Action {action} finished, but its image cannot be shown: {error}."),
+                            true,
+                        ),
+                    },
                     Err(error) => tool_result(
                         call,
                         format!("Action {action} finished, but its result cannot be told: {error}"),
