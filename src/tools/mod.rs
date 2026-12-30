@@ -4,6 +4,7 @@
 pub mod command;
 pub mod edit;
 pub mod fetch;
+pub mod http;
 mod process;
 pub mod read;
 pub mod root;

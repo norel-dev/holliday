@@ -89,10 +89,27 @@ pub async fn deliver(
     }
 }
 
+/// The body of `response`, up to `max_bytes` of it, and
+/// whether it was cut off there.
+pub async fn read_up_to(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool), reqwest::Error> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        body.extend_from_slice(&chunk);
+        if body.len() > max_bytes {
+            body.truncate(max_bytes);
+            return Ok((body, true));
+        }
+    }
+    Ok((body, false))
+}
+
 /// The error with what caused it, which reqwest leaves out
 /// of its own message, and without the URL, which may hold
 /// a secret.
-fn describe(error: reqwest::Error) -> String {
+pub fn describe(error: reqwest::Error) -> String {
     let error = error.without_url();
     let mut described = error.to_string();
     let mut source = std::error::Error::source(&error);

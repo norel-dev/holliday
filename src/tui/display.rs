@@ -30,6 +30,7 @@ use crate::{
             FetchToolInput,
             FetchToolOutput,
         },
+        http::{HttpTool, HttpToolInput, HttpToolOutput},
         read::{ReadTool, ReadToolInput, ReadToolOutput},
         search::{
             SearchTool,
@@ -278,6 +279,16 @@ impl<T: Typed> ToolDisplay for T {
 /// A tool that reports nothing as it runs.
 fn no_progress(_: &()) -> Reported {
     Reported::Line(String::new())
+}
+
+fn http_status(
+    status: u16,
+    content_type: Option<&str>,
+) -> String {
+    match content_type {
+        Some(kind) => format!("HTTP {status} · {kind}"),
+        None => format!("HTTP {status}"),
+    }
 }
 
 /// An input as the chat shows it in full: as pretty JSON.
@@ -555,12 +566,56 @@ impl Typed for FetchTool {
             fold.keep(3),
             false,
         );
-        body.status = Some(match &output.content_type {
-            Some(kind) => {
-                format!("HTTP {} · {kind}", output.status)
-            }
-            None => format!("HTTP {}", output.status),
-        });
+        body.status = Some(http_status(
+            output.status,
+            output.content_type.as_deref(),
+        ));
+        body
+    }
+
+    fn typed_progress(progress: &()) -> Reported {
+        no_progress(progress)
+    }
+}
+
+impl Typed for HttpTool {
+    /// The params, or the body if there are none.
+    fn typed_argument(input: &HttpToolInput) -> String {
+        if let (true, Some(body)) =
+            (input.params.is_empty(), &input.body)
+        {
+            return one_line(
+                &serde_json::to_string(body)
+                    .unwrap_or_default(),
+            );
+        }
+        let params: Vec<String> = input
+            .params
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        one_line(&params.join(", "))
+    }
+
+    fn typed_input(input: &HttpToolInput) -> String {
+        pretty(input)
+    }
+
+    fn typed_result(
+        _input: &HttpToolInput,
+        output: &HttpToolOutput,
+        fold: Fold,
+    ) -> Body {
+        let mut body = lines(
+            &output.text,
+            LineStyle::Plain,
+            fold.keep(3),
+            false,
+        );
+        body.status = Some(http_status(
+            output.status,
+            output.content_type.as_deref(),
+        ));
         body
     }
 

@@ -237,6 +237,14 @@ fn built_in_tools(skill: &std::path::Path) -> String {
         type = "fetch"
         allowed_hosts = ["docs.rs"]
 
+        [tools.http]
+        type = "http"
+        description = "Changes a ticket."
+        method = "PATCH"
+        url = "https://example.com/tickets"
+        params = {{ id = "The ticket." }}
+        body = "The fields to change."
+
         [tools.skill]
         type = "skill"
         skill_path = {skill:?}
@@ -281,6 +289,11 @@ fn log_of_every_tool() -> Value {
             "fetch",
             json!({ "url": "https://docs.rs" }),
             json!({ "status": 200, "content_type": "text/html", "text": "Docs", "truncated": false }),
+        ),
+        (
+            "http",
+            json!({ "params": { "id": "7" }, "body": { "title": "New", "labels": ["a"] } }),
+            json!({ "status": 200, "content_type": "application/json", "text": "{}", "truncated": false }),
         ),
         (
             "skill",
@@ -337,7 +350,7 @@ fn the_log_of_every_built_in_tool_is_read_back_as_it_was_written()
     // Imported by a config, as the log an earlier run
     // printed ...
     let config = format!(
-        "{}\n[task]\nname = \"again\"\ngoal = \"Go on\"\ncontrollers = [\"main\"]\nlog = {}\n\n[task.settings]\nis_forkable = false\ninherit_history = []\ncontinue_actions_allowed = [\"Tool\"]\ntools_allowed = [\"read\", \"edit\", \"search\", \"shell\", \"command\", \"fetch\", \"skill\"]\n",
+        "{}\n[task]\nname = \"again\"\ngoal = \"Go on\"\ncontrollers = [\"main\"]\nlog = {}\n\n[task.settings]\nis_forkable = false\ninherit_history = []\ncontinue_actions_allowed = [\"Tool\"]\ntools_allowed = [\"read\", \"edit\", \"search\", \"shell\", \"command\", \"fetch\", \"http\", \"skill\"]\n",
         built_in_tools(&skill),
         toml_of(&written),
     );
@@ -352,7 +365,7 @@ fn the_log_of_every_built_in_tool_is_read_back_as_it_was_written()
     // ... each tool's data is its own type ...
     let read: Vec<LogEntry> =
         loaded.task.log.entries.clone();
-    assert_eq!(read.len(), 9);
+    assert_eq!(read.len(), 10);
     let LogEntry::Outcome(outcome) = &read[1] else {
         panic!("the shell's progress should be second")
     };
